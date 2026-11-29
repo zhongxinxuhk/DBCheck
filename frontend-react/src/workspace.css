@@ -37,3 +37,26 @@ body {
 .login-page .ant-alert {
   margin-bottom: 1rem;
 }
+
+.trend-instance {
+  width: min(100%, 32rem);
+}
+
+.trend-results {
+  margin-top: 1rem;
+}
+
+.trend-charts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: 1rem;
+}
+
+.knowledge-database {
+  min-width: 10rem;
+}
+
+.knowledge-history {
+  max-height: 55vh;
+  overflow: auto;
+}

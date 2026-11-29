@@ -8,6 +8,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import { ApiError, requestJson } from '../api/client';
+import { workspaceRoutes } from './routes';
 
 interface Credentials {
   username: string;
@@ -28,8 +29,8 @@ export default function Login() {
         body: JSON.stringify(values),
       });
       if (code !== 0) throw new ApiError(code, '登录失败。');
-      const destination = params.get('next') === '/operations/inventory' ? '/operations/inventory' : '/';
-      navigate(destination, { replace: true });
+      const destination = Object.values(workspaceRoutes).find((path) => path === params.get('next'));
+      navigate(destination ?? workspaceRoutes.home, { replace: true });
     } catch (failure) {
       setError(failure instanceof ApiError && failure.status === 401
         ? '用户名或密码错误。'

@@ -8,6 +8,7 @@
 | --- | --- |
 | 应用 | React 19、TypeScript（strict）、React Router |
 | 组件 | Ant Design 6、`@ant-design/pro-components` 3、`@ant-design/icons` |
+| 图表与知识对话 | Ant Design Charts 的 `@ant-design/plots`、Ant Design X 与 X Markdown |
 | 构建 | Vite 输出静态资源。脚手架阶段固定 Node 版本和 npm 锁文件，CI 使用 `npm ci` |
 | 验证 | TypeScript 类型检查、Vite 生产构建和浏览器联调 |
 
@@ -23,7 +24,7 @@ Ant Design Pro 官方预览用于参考页面布局、筛选表格、表单和�
 | `src/components/` | 多个业务模块复用的组件 |
 | `dist/` | 供独立静态服务器部署的生产产物 |
 
-导航与页面容器用 `ProLayout` 和 `PageContainer`，列表用 `ProTable`，表单用 `ProForm`、`ModalForm` 或 `StepsForm`，详情用 `ProDescriptions`，卡片用 `ProCard`。按钮、反馈、对话框、空态与状态展示统一用 `antd`，主题通过 `ConfigProvider` 配置。图表、SQL 编辑器和终端是专用能力，迁移时由 Ant Design 组件承载，并分别验证现有 ECharts、CodeMirror 和 xterm.js 的行为及本地资源加载。自研页面和自研模块生成的报告界面遵循仓库最新署名规则。
+导航与页面容器用 `ProLayout` 和 `PageContainer`，列表用 `ProTable`，表单用 `ProForm`、`ModalForm` 或 `StepsForm`，详情用 `ProDescriptions`，卡片用 `ProCard`。按钮、反馈、对话框、空态与状态展示统一用 `antd`，主题通过 `ConfigProvider` 配置。巡检趋势使用 Ant Design Charts，监控图表分批迁移。SQL 编辑器和终端由 Ant Design 组件承载，CodeMirror 和 xterm.js 继续提供编辑与终端协议能力。自研页面和自研模块生成的报告界面遵循仓库最新署名规则。
 
 ## 页面迁移顺序
 
@@ -35,6 +36,16 @@ Ant Design Pro 官方预览用于参考页面布局、筛选表格、表单和�
 | 4 | 主入口切换与清理 | 核对旧首页内嵌模块、插件入口、旧书签、报表预览及下载。逐页记录可用性对照和回退入口，通过发布验收后切换默认入口 |
 
 现有主模板同时承载数据源、巡检、监控、报告和管理功能。每批需要核对页面路由、请求方法、响应格式、权限、版本能力和空态。仍由后端生成的独立报告继续走现有预览和下载链路，浏览器内的报告管理交互纳入 React。
+
+## 组件替换进度
+
+| 已接入的 React 页面 | 组件与现有业务契约 |
+| --- | --- |
+| `/app/inspection/trends` | Ant Design Charts 折线图、Ant Design 实例选择、缺测提示与对比表。复用历史实例和趋势 API，保留零值、缺测、阈值及最近两次对比 |
+| `/app/intelligence/knowledge` | Ant Design X 的 `Bubble.List`、`Sender` 和 X Markdown。复用 BIC-QA 配置读取及问答 API，沿用库型、外发脱敏、CSRF 和服务端权限 |
+| `/app/operations/inventory` | 已接入 Ant Design Pro 的筛选、分页和详情。台账维护继续从旧版入口进入 |
+
+下一批覆盖实时监控与大屏、BIC-QA 的配置、告警和 AWR，以及数据源、巡检配置和报告中心的表单与反馈。每个页面切换前对照原有操作、角色权限和接口结果。组件使用参考 [Ant Design Charts](https://ant-design-charts.antgroup.com/manual/introduction) 和 [Ant Design X](https://ant-design-x.antgroup.com/components/introduce)。
 
 ## 本地运行
 
