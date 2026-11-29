@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 
 import { ApiError, requestJson } from '../../api/client';
 import { RequestError } from '../../app/RequestError';
+import { legacyWorkspaceUrl } from '../../app/routes';
 
 interface KnowledgeConfig {
   enabled: boolean;
@@ -147,7 +148,7 @@ export default function Knowledge({ csrfToken }: { csrfToken: string }) {
   ]);
 
   return (
-    <PageContainer title="BIC-QA 知识对话" extra={<Button href="/">返回旧版工作台</Button>}>
+    <PageContainer title="BIC-QA 知识对话" extra={<Button href={legacyWorkspaceUrl}>返回旧版工作台</Button>}>
       {error ? <RequestError error={error} retry={() => {
         setError(undefined);
         setAttempt((current) => current + 1);

@@ -62,7 +62,7 @@ npm ci
 npm run dev
 ```
 
-浏览器打开 `http://127.0.0.1:5173/app/`。也可以直接打开 `/app/operations/inventory`，登录成功后返回台账。Vite 默认把 API 和旧入口代理到 `http://127.0.0.1:5003`，可通过 `DBCHECK_DEV_BACKEND` 指定其他 Flask 地址。
+浏览器打开 `http://127.0.0.1:5173/`，默认进入 React 工作台 `/app/`。登录页和工作台随构建提供 DBPulse 品牌资源。也可以直接打开 `/app/operations/inventory`，登录成功后返回台账。旧工作台入口为 `/legacy/`，旧首页书签 `/#home` 进入 React，其余旧版页面书签仍转到对应的旧页面。Vite 默认把 API 和旧入口代理到 `http://127.0.0.1:5003`，可通过 `DBCHECK_DEV_BACKEND` 指定其他 Flask 地址。
 
 ## 独立部署
 

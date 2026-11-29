@@ -1,12 +1,12 @@
 // Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-import { DatabaseOutlined } from '@ant-design/icons';
 import { LoginForm, ProFormText } from '@ant-design/pro-components/form';
 import { Alert, Button, Card } from 'antd';
 import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
+import wordmark from '../../../assets/web/dbpulse_logo_horizontal_light.png';
 import { ApiError, requestJson } from '../api/client';
 import { workspaceRoutes } from './routes';
 
@@ -41,7 +41,8 @@ export default function Login() {
   return (
     <main className="login-page">
       <Card>
-        <LoginForm<Credentials> logo={<DatabaseOutlined />} title="DBCheck" subTitle="运维工作台"
+        <LoginForm<Credentials> title={<img className="login-wordmark" src={wordmark} alt="DBPulse" width="720" height="220" />}
+          subTitle="数据库智能巡检系统"
           onFinish={signIn} submitter={{ searchConfig: { submitText: '登录' } }}>
           {error && <Alert type="error" title={error} showIcon />}
           <ProFormText name="username" label="用户名"
