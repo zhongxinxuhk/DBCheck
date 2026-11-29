@@ -1,22 +1,27 @@
 // Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-import { AppstoreOutlined, DatabaseOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, CommentOutlined, DatabaseOutlined, LineChartOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components/card';
 import { PageContainer, ProLayout } from '@ant-design/pro-components/layout';
-import { App, Button, Result, Spin } from 'antd';
+import { App, Button, Col, Result, Row, Spin } from 'antd';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
 import { ApiError, requestJson } from '../api/client';
 import { RequestError } from './RequestError';
+import { workspaceRoutes } from './routes';
 
 const Inventory = lazy(() => import('../features/inventory/Inventory'));
+const Trend = lazy(() => import('../features/trend/Trend'));
+const Knowledge = lazy(() => import('../features/knowledge/Knowledge'));
 const navigation = {
   path: '/',
   routes: [
-    { path: '/', name: '工作台', icon: <AppstoreOutlined /> },
-    { path: '/operations/inventory', name: '运维台账', icon: <DatabaseOutlined /> },
+    { path: workspaceRoutes.home, name: '工作台', icon: <AppstoreOutlined /> },
+    { path: workspaceRoutes.inventory, name: '运维台账', icon: <DatabaseOutlined /> },
+    { path: workspaceRoutes.trends, name: '巡检趋势', permission: 'trend', icon: <LineChartOutlined /> },
+    { path: workspaceRoutes.knowledge, name: 'BIC-QA 知识对话', permission: 'bicqa', icon: <CommentOutlined /> },
   ],
 };
 
@@ -24,14 +29,19 @@ interface Session {
   logged_in: boolean;
   csrf_token: string;
   user: { username: string; nickname?: string };
+  menus?: { menu_code: string }[];
 }
 
-function Home() {
+function Home({ routes }: { routes: typeof navigation.routes }) {
   return (
     <PageContainer title="工作台">
-      <ProCard title="运维台账" extra={<Link to="/operations/inventory">查看台账</Link>}>
-        按数据库类型、所属系统和环境查看当前账号可见的资产。
-      </ProCard>
+      <Row gutter={[16, 16]}>
+        {routes.slice(1).map(({ path, name }) => (
+          <Col key={path} xs={24} md={12} xl={8}>
+            <ProCard title={name} extra={<Link to={path} aria-label={`打开${name}`}>打开</Link>} />
+          </Col>
+        ))}
+      </Row>
     </PageContainer>
   );
 }
@@ -69,6 +79,9 @@ export default function Workspace() {
   }
   if (!session) return <div className="page-loading"><Spin size="large" /></div>;
 
+  const permissions = new Set(session.menus?.map(({ menu_code }) => menu_code));
+  const routes = navigation.routes.filter(({ permission }) => !permission || permissions.has(permission));
+
   async function signOut(csrfToken: string) {
     setLoggingOut(true);
     try {
@@ -95,7 +108,7 @@ export default function Workspace() {
       logo={<DatabaseOutlined />}
       layout="mix"
       location={location}
-      route={navigation}
+      route={{ ...navigation, routes }}
       menuItemRender={(item, element) => <Link to={item.path ?? '/'}>{element}</Link>}
       menuHeaderRender={(logo, title) => <Link className="workspace-brand" to="/">{logo}{title}</Link>}
       avatarProps={{
@@ -111,8 +124,12 @@ export default function Workspace() {
     >
       <Suspense fallback={<div className="page-loading"><Spin size="large" /></div>}>
         <Routes>
-          <Route index element={<Home />} />
-          <Route path="operations/inventory" element={<Inventory />} />
+          <Route index element={<Home routes={routes} />} />
+          <Route path={workspaceRoutes.inventory} element={<Inventory />} />
+          <Route path={workspaceRoutes.trends} element={permissions.has('trend')
+            ? <Trend /> : <Result status="403" title="没有访问权限" />} />
+          <Route path={workspaceRoutes.knowledge} element={permissions.has('bicqa')
+            ? <Knowledge csrfToken={session.csrf_token} /> : <Result status="403" title="没有访问权限" />} />
           <Route path="*" element={
             <Result status="404" title="页面不存在" extra={<Link to="/">返回工作台</Link>} />
           } />
