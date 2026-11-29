@@ -1,0 +1,57 @@
+// Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+import { DatabaseOutlined } from '@ant-design/icons';
+import { LoginForm, ProFormText } from '@ant-design/pro-components/form';
+import { Alert, Button, Card } from 'antd';
+import { useState } from 'react';
+import { useNavigate, useSearchParams } from 'react-router-dom';
+
+import { ApiError, requestJson } from '../api/client';
+
+interface Credentials {
+  username: string;
+  password: string;
+}
+
+export default function Login() {
+  const navigate = useNavigate();
+  const [params] = useSearchParams();
+  const [error, setError] = useState('');
+
+  async function signIn(values: Credentials) {
+    setError('');
+    try {
+      const { code } = await requestJson<{ code: number }>('/api/um/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(values),
+      });
+      if (code !== 0) throw new ApiError(code, '登录失败。');
+      const destination = params.get('next') === '/operations/inventory' ? '/operations/inventory' : '/';
+      navigate(destination, { replace: true });
+    } catch (failure) {
+      setError(failure instanceof ApiError && failure.status === 401
+        ? '用户名或密码错误。'
+        : '登录失败，请稍后重试。');
+    }
+  }
+
+  return (
+    <main className="login-page">
+      <Card>
+        <LoginForm<Credentials> logo={<DatabaseOutlined />} title="DBCheck" subTitle="运维工作台"
+          onFinish={signIn} submitter={{ searchConfig: { submitText: '登录' } }}>
+          {error && <Alert type="error" title={error} showIcon />}
+          <ProFormText name="username" label="用户名"
+            fieldProps={{ autoComplete: 'username' }}
+            rules={[{ required: true, whitespace: true, message: '请输入用户名' }]} />
+          <ProFormText.Password name="password" label="密码"
+            fieldProps={{ autoComplete: 'current-password' }}
+            rules={[{ required: true, message: '请输入密码' }]} />
+        </LoginForm>
+        <Button type="link" href="/um/login">打开旧版登录</Button>
+      </Card>
+    </main>
+  );
+}
