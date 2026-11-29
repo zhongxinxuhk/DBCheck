@@ -9,10 +9,10 @@ import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 
 import brandIcon from '../../../assets/web/dbcheck_logo_icon.png';
 import { ApiError, requestJson } from '../api/client';
-import Home from '../features/home/Home';
 import { RequestError } from './RequestError';
 import { legacyWorkspaceUrl, workspaceRoutes } from './routes';
 
+const Home = lazy(() => import('../features/home/Home'));
 const Inventory = lazy(() => import('../features/inventory/Inventory'));
 const Trend = lazy(() => import('../features/trend/Trend'));
 const Knowledge = lazy(() => import('../features/knowledge/Knowledge'));
@@ -97,7 +97,7 @@ export default function Workspace() {
       location={location}
       route={{ ...navigation, routes }}
       menuItemRender={(item, element) => <Link to={item.path ?? '/'}>{element}</Link>}
-      menuHeaderRender={(logo, title) => <Link className="workspace-brand" to="/">{logo}{title}</Link>}
+      headerTitleRender={(logo, title) => <Link className="workspace-brand" to="/">{logo}{title}</Link>}
       avatarProps={{
         title: session.user.nickname || session.user.username,
         icon: <UserOutlined />,
@@ -111,7 +111,7 @@ export default function Workspace() {
     >
       <Suspense fallback={<div className="page-loading"><Spin size="large" /></div>}>
         <Routes>
-          <Route index element={<Home routes={routes.slice(1)} permissions={permissions} />} />
+          <Route index element={<Home routes={routes.slice(1)} canViewTrends={permissions.has('trend')} />} />
           <Route path={workspaceRoutes.inventory} element={<Inventory />} />
           <Route path={workspaceRoutes.trends} element={permissions.has('trend')
             ? <Trend /> : <Result status="403" title="没有访问权限" />} />

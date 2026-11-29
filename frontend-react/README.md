@@ -41,6 +41,7 @@ Ant Design Pro 官方预览用于参考页面布局、筛选表格、表单和�
 
 | 已接入的 React 页面 | 组件与现有业务契约 |
 | --- | --- |
+| `/app/` | 六项统计、数据源与巡检次数分布、近 30／90／365 天巡检活动和健康评分。使用现有概览、数据源统计与巡检日历接口 |
 | `/app/inspection/trends` | Ant Design Charts 折线图、Ant Design 实例选择、缺测提示与对比表。复用历史实例和趋势 API，保留零值、缺测、阈值及最近两次对比 |
 | `/app/intelligence/knowledge` | Ant Design X 的 `Bubble.List`、`Sender` 和 X Markdown。复用 BIC-QA 配置读取及问答 API，沿用库型、外发脱敏、CSRF 和服务端权限 |
 | `/app/operations/inventory` | 已接入 Ant Design Pro 的筛选、分页和详情。台账维护继续从旧版入口进入 |
