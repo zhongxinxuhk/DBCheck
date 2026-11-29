@@ -7,3 +7,5 @@ export const workspaceRoutes = {
   trends: '/inspection/trends',
   knowledge: '/intelligence/knowledge',
 } as const;
+
+export const legacyWorkspaceUrl = import.meta.env.DEV ? '/legacy/' : '/';

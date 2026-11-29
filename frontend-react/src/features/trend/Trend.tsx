@@ -9,6 +9,7 @@ import { useEffect, useState } from 'react';
 
 import { requestJson } from '../../api/client';
 import { RequestError } from '../../app/RequestError';
+import { legacyWorkspaceUrl } from '../../app/routes';
 
 interface Instance {
   key: string;
@@ -175,7 +176,7 @@ export default function Trend() {
 
   const instance = instances?.find(({ key }) => key === instanceKey);
   return (
-    <PageContainer title="巡检趋势" extra={<Button href="/">返回旧版工作台</Button>}>
+    <PageContainer title="巡检趋势" extra={<Button href={legacyWorkspaceUrl}>返回旧版工作台</Button>}>
       {instances && instances.length > 0 && (
         <ProCard>
           <Flex gap="small" wrap>

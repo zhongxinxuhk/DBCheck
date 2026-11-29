@@ -60,3 +60,40 @@ body {
   max-height: 55vh;
   overflow: auto;
 }
+
+.workspace-brand-icon {
+  width: 2rem;
+  height: 2rem;
+  object-fit: contain;
+}
+
+.login-wordmark,
+.home-wordmark {
+  display: block;
+  width: min(100%, 14rem);
+  height: auto;
+}
+
+.home-welcome {
+  background: linear-gradient(110deg, #eaf3ff 0%, #f6fbff 66%, #e7f7f3 100%);
+  border: 1px solid #d7e7f6;
+}
+
+.home-welcome .home-heading {
+  margin: 0.35rem 0 0;
+}
+
+.home-metric,
+.home-entry {
+  height: 100%;
+}
+
+.home-entry-icon {
+  display: inline-grid;
+  width: 2.25rem;
+  height: 2.25rem;
+  place-items: center;
+  border-radius: 0.625rem;
+  background: #eaf3ff;
+  color: #1455a4;
+}

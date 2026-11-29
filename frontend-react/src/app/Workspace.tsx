@@ -2,15 +2,16 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 import { AppstoreOutlined, CommentOutlined, DatabaseOutlined, LineChartOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
-import { ProCard } from '@ant-design/pro-components/card';
 import { PageContainer, ProLayout } from '@ant-design/pro-components/layout';
-import { App, Button, Col, Result, Row, Spin } from 'antd';
+import { App, Button, Result, Spin } from 'antd';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
+import brandIcon from '../../../assets/web/dbcheck_logo_icon.png';
 import { ApiError, requestJson } from '../api/client';
+import Home from '../features/home/Home';
 import { RequestError } from './RequestError';
-import { workspaceRoutes } from './routes';
+import { legacyWorkspaceUrl, workspaceRoutes } from './routes';
 
 const Inventory = lazy(() => import('../features/inventory/Inventory'));
 const Trend = lazy(() => import('../features/trend/Trend'));
@@ -30,20 +31,6 @@ interface Session {
   csrf_token: string;
   user: { username: string; nickname?: string };
   menus?: { menu_code: string }[];
-}
-
-function Home({ routes }: { routes: typeof navigation.routes }) {
-  return (
-    <PageContainer title="工作台">
-      <Row gutter={[16, 16]}>
-        {routes.slice(1).map(({ path, name }) => (
-          <Col key={path} xs={24} md={12} xl={8}>
-            <ProCard title={name} extra={<Link to={path} aria-label={`打开${name}`}>打开</Link>} />
-          </Col>
-        ))}
-      </Row>
-    </PageContainer>
-  );
 }
 
 export default function Workspace() {
@@ -104,8 +91,8 @@ export default function Workspace() {
 
   return (
     <ProLayout
-      title="DBCheck"
-      logo={<DatabaseOutlined />}
+      title="DBPulse"
+      logo={<img className="workspace-brand-icon" src={brandIcon} alt="" />}
       layout="mix"
       location={location}
       route={{ ...navigation, routes }}
@@ -117,14 +104,14 @@ export default function Workspace() {
         size: 'small',
       }}
       actionsRender={() => [
-        <Button key="legacy" type="text" href="/" icon={<RollbackOutlined />}>旧版工作台</Button>,
+        <Button key="legacy" type="text" href={legacyWorkspaceUrl} icon={<RollbackOutlined />}>旧版工作台</Button>,
         <Button key="logout" type="text" icon={<LogoutOutlined />} loading={loggingOut}
           onClick={() => void signOut(session.csrf_token)}>退出登录</Button>,
       ]}
     >
       <Suspense fallback={<div className="page-loading"><Spin size="large" /></div>}>
         <Routes>
-          <Route index element={<Home routes={routes} />} />
+          <Route index element={<Home routes={routes.slice(1)} permissions={permissions} />} />
           <Route path={workspaceRoutes.inventory} element={<Inventory />} />
           <Route path={workspaceRoutes.trends} element={permissions.has('trend')
             ? <Trend /> : <Result status="403" title="没有访问权限" />} />
