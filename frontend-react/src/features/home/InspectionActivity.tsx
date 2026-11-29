@@ -4,12 +4,14 @@
 import Column from '@ant-design/plots/es/components/column';
 import Line from '@ant-design/plots/es/components/line';
 import { ProCard } from '@ant-design/pro-components/card';
-import { Alert, Button, Col, Empty, Flex, Row, Segmented, Skeleton, Typography } from 'antd';
-import { useEffect, useState } from 'react';
+import { Alert, Button, Empty, Flex, Segmented } from 'antd';
+import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
 import { requestJson } from '../../api/client';
 import { workspaceRoutes } from '../../app/routes';
+import { chartColors } from '../chartColors';
+import { activityRanges, ActivityPanels, ChartLoadingOverlay, ChartSkeleton } from './Loading';
 
 interface Day {
   date: string;
@@ -42,14 +44,51 @@ const dateAxis = {
   tickFilter: (_date: string, index: number, ticks: string[]) => index % Math.ceil(ticks.length / 6) === 0,
 };
 const scoreSeries = [
-  { metric: 'avg_score', label: '平均评分' },
-  { metric: 'min_score', label: '最低评分' },
+  { metric: 'avg_score', label: '平均评分', color: chartColors.blue },
+  { metric: 'min_score', label: '最低评分', color: chartColors.orange },
 ] as const;
+
+const ActivityCharts = memo(function ActivityCharts({ calendar, days }: { calendar: Calendar; days: number }) {
+  const data = dailySeries(calendar, days);
+  const scores = data.flatMap((row) => scoreSeries.map(({ metric, label }) => ({
+    date: row.date,
+    kind: label,
+    score: typeof row[metric] === 'number' && Number.isFinite(row[metric]) ? row[metric] : null,
+  })));
+  if (!data.some(({ count }) => count > 0)) {
+    return <div className="workbench-panel-state"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+      description="所选时段暂无巡检记录" /></div>;
+  }
+
+  return <ActivityPanels
+    count={
+      <Column height={240} autoFit animate={false} data={data} xField="date" yField="count"
+        axis={{ x: dateAxis, y: { title: false, tickFilter: (tick: number) => Number.isInteger(tick) } }}
+        tooltip={{ items: [{ channel: 'y', name: '巡检次数' }] }}
+        style={{ fill: chartColors.teal }} />
+    }
+    score={scores.some(({ score }) => score !== null) ? (
+      <Line height={240} autoFit animate={false} data={scores} xField="date" yField="score" colorField="kind"
+        scale={{
+          x: { type: 'point' },
+          y: { domain: [0, 100] },
+          color: { domain: scoreSeries.map(({ label }) => label), range: scoreSeries.map(({ color }) => color) },
+        }}
+        axis={{ x: dateAxis, y: { title: false } }}
+        point={{ shapeField: 'circle', sizeField: 2 }} />
+    ) : (
+      <div className="workbench-panel-state"><Empty image={Empty.PRESENTED_IMAGE_SIMPLE}
+        description="所选时段暂无健康评分" /></div>
+    )}
+  />;
+});
 
 export default function InspectionActivity({ canViewTrends }: { canViewTrends: boolean }) {
   const [days, setDays] = useState(30);
   const [attempt, setAttempt] = useState(0);
-  const [result, setResult] = useState<{ calendar?: Calendar; error?: string }>();
+  const [snapshot, setSnapshot] = useState<{ calendar: Calendar; days: number }>();
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string>();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -57,58 +96,54 @@ export default function InspectionActivity({ canViewTrends }: { canViewTrends: b
       .then((calendar) => {
         if (controller.signal.aborted) return;
         if (calendar.ok && Array.isArray(calendar.items) && Number.isFinite(Date.parse(calendar.until + 'T00:00:00Z'))) {
-          setResult({ calendar });
+          setSnapshot({ calendar, days });
           return;
         }
-        setResult({ error: calendar.error_code === 'SCORE_HISTORY_UNAVAILABLE'
-          ? '巡检评分历史暂不可用' : '无法读取巡检趋势' });
+        setError(calendar.error_code === 'SCORE_HISTORY_UNAVAILABLE' ? '巡检评分历史暂不可用' : '无法读取巡检趋势');
       })
       .catch(() => {
-        if (!controller.signal.aborted) setResult({ error: '无法读取巡检趋势' });
+        if (!controller.signal.aborted) setError('无法读取巡检趋势');
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
       });
     return () => controller.abort();
   }, [days, attempt]);
 
-  const calendar = result?.calendar;
-  const data = calendar ? dailySeries(calendar, days) : [];
-  const hasActivity = data.some(({ count }) => count > 0);
-  const scores = data.flatMap((row) => scoreSeries.map(({ metric, label }) => ({
-    date: row.date,
-    kind: label,
-    score: typeof row[metric] === 'number' && Number.isFinite(row[metric]) ? row[metric] : null,
-  })));
+  function startLoading() {
+    setError(undefined);
+    setLoading(true);
+  }
 
   return (
-    <ProCard title="巡检活动趋势" extra={
+    <ProCard className="workbench-activity" title="巡检活动趋势" extra={
       <Flex align="center" wrap gap="small">
-        <Segmented value={days} options={[30, 90, 365].map((value) => ({ value, label: `近 ${value} 天` }))}
-          onChange={(value) => { setResult(undefined); setDays(value); }} />
+        <Segmented value={days} options={activityRanges}
+          onChange={(value) => {
+            startLoading();
+            setDays(value);
+          }} />
         {canViewTrends && <Link to={workspaceRoutes.trends}>按实例查看</Link>}
       </Flex>
     }>
-      {!result ? <Skeleton active /> : result.error ? (
-        <Alert type="warning" showIcon title={result.error} action={<Button size="small"
-          onClick={() => { setResult(undefined); setAttempt((value) => value + 1); }}>重试</Button>} />
-      ) : !hasActivity ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="所选时段暂无巡检记录" /> : (
-        <Row gutter={[24, 20]}>
-          <Col xs={24} lg={12} className="workbench-chart">
-            <Typography.Text strong>每日巡检次数</Typography.Text>
-            <Column height={240} autoFit data={data} xField="date" yField="count"
-              axis={{ x: dateAxis, y: { title: false, tickFilter: (tick: number) => Number.isInteger(tick) } }}
-              tooltip={{ items: [{ channel: 'y', name: '巡检次数' }] }}
-              style={{ fill: '#1677ff' }} />
-          </Col>
-          <Col xs={24} lg={12} className="workbench-chart">
-            <Typography.Text strong>巡检健康评分</Typography.Text>
-            {scores.some(({ score }) => score !== null) ? (
-              <Line height={240} autoFit data={scores} xField="date" yField="score" colorField="kind"
-                scale={{ x: { type: 'point' }, y: { domain: [0, 100] } }}
-                axis={{ x: dateAxis, y: { title: false } }}
-                point={{ shapeField: 'circle', sizeField: 2 }} />
-            ) : <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="所选时段暂无健康评分" />}
-          </Col>
-        </Row>
-      )}
+      <div className="workbench-activity-body" aria-busy={loading}>
+        {snapshot ? (
+          <div className="workbench-reveal" inert={loading || Boolean(error)}>
+            <ActivityCharts calendar={snapshot.calendar} days={snapshot.days} />
+          </div>
+        ) : (
+          loading && <ActivityPanels count={<ChartSkeleton />} score={<ChartSkeleton />} />
+        )}
+        {loading && snapshot && <ChartLoadingOverlay>正在加载近 {days} 天数据</ChartLoadingOverlay>}
+        {error && <div className="workbench-chart-overlay">
+          <Alert type="warning" showIcon title={error}
+            description={snapshot && `当前保留近 ${snapshot.days} 天的结果`}
+            action={<Button size="small" onClick={() => {
+              startLoading();
+              setAttempt((value) => value + 1);
+            }}>重试</Button>} />
+        </div>}
+      </div>
     </ProCard>
   );
 }

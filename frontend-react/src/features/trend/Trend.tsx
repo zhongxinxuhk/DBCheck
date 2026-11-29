@@ -10,6 +10,8 @@ import { useEffect, useState } from 'react';
 import { requestJson } from '../../api/client';
 import { RequestError } from '../../app/RequestError';
 import { legacyWorkspaceUrl } from '../../app/routes';
+import { chartColors } from '../chartColors';
+import { ChartSkeleton } from '../home/Loading';
 
 interface Instance {
   key: string;
@@ -38,18 +40,19 @@ interface Metric {
   key: string;
   label: string;
   unit?: string;
+  color?: string;
   threshold?: number;
   source?: 'host' | 'db';
 }
 
 const metrics: Metric[] = [
-  { key: 'mem_usage', label: '内存使用率', unit: '%', threshold: 80, source: 'host' },
-  { key: 'cpu_usage', label: 'CPU 使用率', unit: '%', threshold: 80, source: 'host' },
-  { key: 'disk_usage_max', label: '磁盘最大使用率', unit: '%', threshold: 80, source: 'host' },
-  { key: 'connections', label: '当前连接数', source: 'db' },
-  { key: 'cache_hit_ratio', label: '缓存命中率', unit: '%', threshold: 95, source: 'db' },
-  { key: 'risk_count', label: '风险数量', threshold: 3 },
-  { key: 'max_used_connections', label: '历史最大连接数', source: 'db' },
+  { key: 'mem_usage', label: '内存使用率', unit: '%', threshold: 80, source: 'host', color: chartColors.purple },
+  { key: 'cpu_usage', label: 'CPU 使用率', unit: '%', threshold: 80, source: 'host', color: chartColors.blue },
+  { key: 'disk_usage_max', label: '磁盘最大使用率', unit: '%', threshold: 80, source: 'host', color: chartColors.orange },
+  { key: 'connections', label: '当前连接数', source: 'db', color: chartColors.teal },
+  { key: 'cache_hit_ratio', label: '缓存命中率', unit: '%', threshold: 95, source: 'db', color: chartColors.green },
+  { key: 'risk_count', label: '风险数量', threshold: 3, color: chartColors.rose },
+  { key: 'max_used_connections', label: '历史最大连接数', source: 'db', color: chartColors.cyan },
 ];
 const comparisonMetrics: Metric[] = [...metrics, { key: 'queries_total', label: '累计查询数' }];
 
@@ -118,13 +121,15 @@ function TrendCharts({ trend }: { trend: TrendData }) {
               yField="value"
               height={200}
               autoFit
-              point={{ shapeField: 'circle', sizeField: 2 }}
+              animate={false}
+              style={{ stroke: metric.color }}
+              point={{ shapeField: 'circle', sizeField: 2, style: { fill: metric.color } }}
               interaction={{ tooltip: { shared: false } }}
               tooltip={{ items: [{ channel: 'y', name: metric.label, valueFormatter: (value: number) => `${value}${metric.unit ?? ''}` }] }}
               scale={{ x: { type: 'point' }, y: { nice: true } }}
               axis={{ x: { labelAutoHide: true, labelAutoRotate: true }, y: { labelFormatter: (value: number) => `${value}${metric.unit ?? ''}` } }}
               annotations={metric.threshold === undefined ? [] : [{
-                type: 'lineY', data: [metric.threshold], style: { stroke: '#d48806', lineDash: [5, 4] },
+                type: 'lineY', data: [metric.threshold], style: { stroke: chartColors.slate, lineDash: [5, 4] },
               }]}
             />
           </ProCard>
@@ -141,6 +146,7 @@ export default function Trend() {
   const [data, setData] = useState<{ trend: TrendData; comparison?: Comparison }>();
   const [error, setError] = useState<Error>();
   const [attempt, setAttempt] = useState(0);
+  const [loading, setLoading] = useState(false);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -170,6 +176,8 @@ export default function Trend() {
       if (!controller.signal.aborted) setData(response);
     }).catch((failure: Error) => {
       if (!controller.signal.aborted) setError(failure);
+    }).finally(() => {
+      if (!controller.signal.aborted) setLoading(false);
     });
     return () => controller.abort();
   }, [request]);
@@ -187,14 +195,15 @@ export default function Trend() {
               onChange={(key) => {
                 setInstanceKey(key);
                 setRequest(undefined);
+                setLoading(false);
                 setData(undefined);
                 setError(undefined);
               }} />
-            <Button type="primary" disabled={!instance} loading={Boolean(request && !data && !error)}
+            <Button type="primary" disabled={!instance} loading={loading ? { delay: 100 } : false}
               onClick={() => {
                 if (instance) {
                   setError(undefined);
-                  setData(undefined);
+                  setLoading(true);
                   setRequest({ instance });
                 }
               }}>加载趋势</Button>
@@ -203,11 +212,18 @@ export default function Trend() {
       )}
       {error ? <RequestError error={error} retry={() => {
         setError(undefined);
-        if (request) setRequest({ ...request });
-        else setAttempt((current) => current + 1);
+        if (request) {
+          setLoading(true);
+          setRequest({ ...request });
+        } else {
+          setAttempt((current) => current + 1);
+        }
       }} /> : !instances ? <Skeleton active /> : instances.length === 0 ? <Empty description="暂无巡检历史" /> : null}
+      {loading && !data && <ProCard className="trend-results" aria-busy="true">
+        <div className="workbench-chart-surface"><ChartSkeleton /></div>
+      </ProCard>}
       {data && !error && (
-        <Flex vertical gap="middle" className="trend-results">
+        <Flex vertical gap="middle" className="trend-results workbench-reveal" aria-busy={loading}>
           {data.comparison && <MetricComparison data={data.comparison} />}
           <TrendCharts trend={data.trend} />
         </Flex>
