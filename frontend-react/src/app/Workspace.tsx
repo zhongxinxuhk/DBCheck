@@ -7,7 +7,8 @@ import { App, Button, Result, Spin } from 'antd';
 import { lazy, Suspense, useEffect, useState } from 'react';
 import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
 
-import brandIcon from '../../../assets/web/dbcheck_logo_icon.png';
+import wordmark from '../../../assets/web/dbpulse_logo_horizontal_light.png';
+import partnerLogo from '../../../assets/web/workspace-partner-logo.png';
 import { ApiError, requestJson } from '../api/client';
 import { RequestError } from './RequestError';
 import { legacyWorkspaceUrl, workspaceRoutes } from './routes';
@@ -92,12 +93,18 @@ export default function Workspace() {
   return (
     <ProLayout
       title="DBPulse"
-      logo={<img className="workspace-brand-icon" src={brandIcon} alt="" />}
+      logo={
+        <span className="workspace-brand-marks">
+          <span className="workspace-brand-wordmark"><img src={wordmark} alt="DBPulse" /></span>
+          <span className="workspace-brand-divider" aria-hidden="true" />
+          <span className="workspace-brand-partner"><img src={partnerLogo} alt="联合品牌" /></span>
+        </span>
+      }
       layout="mix"
       location={location}
       route={{ ...navigation, routes }}
       menuItemRender={(item, element) => <Link to={item.path ?? '/'}>{element}</Link>}
-      headerTitleRender={(logo, title) => <Link className="workspace-brand" to="/">{logo}{title}</Link>}
+      headerTitleRender={(logo) => <Link className="workspace-brand" to="/" aria-label="DBPulse 工作台">{logo}</Link>}
       avatarProps={{
         title: session.user.nickname || session.user.username,
         icon: <UserOutlined />,
