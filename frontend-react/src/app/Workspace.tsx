@@ -1,0 +1,123 @@
+// Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+// SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+import { AppstoreOutlined, DatabaseOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
+import { ProCard } from '@ant-design/pro-components/card';
+import { PageContainer, ProLayout } from '@ant-design/pro-components/layout';
+import { App, Button, Result, Spin } from 'antd';
+import { lazy, Suspense, useEffect, useState } from 'react';
+import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom';
+
+import { ApiError, requestJson } from '../api/client';
+import { RequestError } from './RequestError';
+
+const Inventory = lazy(() => import('../features/inventory/Inventory'));
+const navigation = {
+  path: '/',
+  routes: [
+    { path: '/', name: '工作台', icon: <AppstoreOutlined /> },
+    { path: '/operations/inventory', name: '运维台账', icon: <DatabaseOutlined /> },
+  ],
+};
+
+interface Session {
+  logged_in: boolean;
+  csrf_token: string;
+  user: { username: string; nickname?: string };
+}
+
+function Home() {
+  return (
+    <PageContainer title="工作台">
+      <ProCard title="运维台账" extra={<Link to="/operations/inventory">查看台账</Link>}>
+        按数据库类型、所属系统和环境查看当前账号可见的资产。
+      </ProCard>
+    </PageContainer>
+  );
+}
+
+export default function Workspace() {
+  const location = useLocation();
+  const navigate = useNavigate();
+  const { message } = App.useApp();
+  const [session, setSession] = useState<Session>();
+  const [loggingOut, setLoggingOut] = useState(false);
+  const [error, setError] = useState<Error>();
+  const [attempt, setAttempt] = useState(0);
+
+  useEffect(() => {
+    const request = new AbortController();
+    requestJson<{ code: number; data?: Session }>(
+      '/api/um/auth/status', { signal: request.signal },
+    ).then(({ code, data }) => {
+      if (code !== 0 || !data?.logged_in) {
+        throw new ApiError(code === 403 ? 403 : 401, '请先登录。');
+      }
+      if (!data.csrf_token) throw new ApiError(500, '后端未提供会话校验信息，请检查后端版本。');
+      if (!request.signal.aborted) setSession(data);
+    }).catch((failure: Error) => {
+      if (!request.signal.aborted) setError(failure);
+    });
+    return () => request.abort();
+  }, [attempt]);
+
+  if (error) {
+    return <RequestError error={error} retry={() => {
+      setError(undefined);
+      setAttempt((current) => current + 1);
+    }} />;
+  }
+  if (!session) return <div className="page-loading"><Spin size="large" /></div>;
+
+  async function signOut(csrfToken: string) {
+    setLoggingOut(true);
+    try {
+      const { code } = await requestJson<{ code: number }>('/api/um/auth/logout', {
+        method: 'POST',
+        headers: { 'X-CSRF-Token': csrfToken },
+      });
+      if (code !== 0) throw new ApiError(code, '退出失败。');
+      navigate('/login', { replace: true });
+    } catch (failure) {
+      if (failure instanceof ApiError && failure.status === 401) {
+        navigate('/login', { replace: true });
+      } else {
+        void message.error('退出失败，请稍后重试。');
+      }
+    } finally {
+      setLoggingOut(false);
+    }
+  }
+
+  return (
+    <ProLayout
+      title="DBCheck"
+      logo={<DatabaseOutlined />}
+      layout="mix"
+      location={location}
+      route={navigation}
+      menuItemRender={(item, element) => <Link to={item.path ?? '/'}>{element}</Link>}
+      menuHeaderRender={(logo, title) => <Link className="workspace-brand" to="/">{logo}{title}</Link>}
+      avatarProps={{
+        title: session.user.nickname || session.user.username,
+        icon: <UserOutlined />,
+        size: 'small',
+      }}
+      actionsRender={() => [
+        <Button key="legacy" type="text" href="/" icon={<RollbackOutlined />}>旧版工作台</Button>,
+        <Button key="logout" type="text" icon={<LogoutOutlined />} loading={loggingOut}
+          onClick={() => void signOut(session.csrf_token)}>退出登录</Button>,
+      ]}
+    >
+      <Suspense fallback={<div className="page-loading"><Spin size="large" /></div>}>
+        <Routes>
+          <Route index element={<Home />} />
+          <Route path="operations/inventory" element={<Inventory />} />
+          <Route path="*" element={
+            <Result status="404" title="页面不存在" extra={<Link to="/">返回工作台</Link>} />
+          } />
+        </Routes>
+      </Suspense>
+    </ProLayout>
+  );
+}

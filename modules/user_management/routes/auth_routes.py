@@ -7,7 +7,12 @@
 认证路由 - 登录/登出/状态
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 from flask import Blueprint, request, jsonify, g, session
+from modules.core.web_security import session_csrf_token
 from modules.user_management.services.auth_service import AuthService
 from modules.user_management.utils.auth_decorator import login_required
 from modules.user_management.services.user_service import UserService
@@ -85,7 +90,8 @@ def status():
                 'email': user['email'],
                 'roles': [r['role_code'] for r in user.get('roles', [])]
             },
-            'menus': menus
+            'menus': menus,
+            **({'csrf_token': session_csrf_token()} if session.get('user_id') else {}),
         }
     })
 

@@ -66,6 +66,13 @@ def current_principal():
     return principal
 
 
+def session_csrf_token():
+    token = session.get('_csrf')
+    if not token:
+        token = session['_csrf'] = secrets.token_hex(32)
+    return token
+
+
 def install_security(app):
     app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE='Strict',
                       MAX_CONTENT_LENGTH=8 * 1024 * 1024)
@@ -133,7 +140,7 @@ def install_security(app):
         if request.path.startswith(('/api/','/services','/operations/','/share/')):
             response.headers['Cache-Control']='no-store, private'
         if response.mimetype == 'text/html' and not response.is_streamed and request.path!='/api/services/report':
-            token = session.setdefault('_csrf',secrets.token_hex(32))
+            token = session_csrf_token()
             injection = '<meta name="csrf-token" content="'+token+'"><script src="/static/js/data_security.js"></script>'
             text = response.get_data(as_text=True)
             text = re.sub(r'(<head\b[^>]*>)',lambda m:m.group(1)+injection,text,count=1,flags=re.I)

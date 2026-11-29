@@ -1,0 +1,39 @@
+/*
+Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+*/
+
+body {
+  margin: 0;
+}
+
+.page-loading {
+  display: grid;
+  min-height: 12rem;
+  place-items: center;
+}
+
+.workspace-brand {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+
+  color: inherit;
+  text-decoration: none;
+}
+
+.login-page {
+  display: grid;
+  min-height: 100vh;
+  place-items: center;
+  padding: 1rem;
+  background: #f5f7fa;
+}
+
+.login-page .ant-card {
+  width: min(100%, 30rem);
+}
+
+.login-page .ant-alert {
+  margin-bottom: 1rem;
+}
