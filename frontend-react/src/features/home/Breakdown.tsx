@@ -3,10 +3,12 @@
 
 import Bar from '@ant-design/plots/es/components/bar';
 import { ProCard } from '@ant-design/pro-components/card';
-import { Alert, Button, Col, Empty, Row, Skeleton } from 'antd';
+import { Alert, Button, Col, Empty, Row } from 'antd';
 import { useEffect, useState } from 'react';
 
 import { requestJson } from '../../api/client';
+import { databaseColor } from '../chartColors';
+import { ChartLoadingOverlay, ChartSkeleton } from './Loading';
 
 interface DatabaseType {
   value: string;
@@ -20,35 +22,48 @@ function Distribution({ title, counts, labels, loading, retry }: {
   loading: boolean;
   retry: () => void;
 }) {
-  const normalized = new Map<string, number>();
+  const normalized = new Map<string, { database: string; count: number; color: string }>();
   for (const [rawType, count] of Object.entries(counts ?? {})) {
     if (!Number.isFinite(count) || count <= 0) continue;
     const key = rawType.trim().toLowerCase().replace(/_jdbc$/, '');
     const label = labels.get(key) || rawType.toUpperCase() || '未知库型';
-    normalized.set(label, (normalized.get(label) ?? 0) + count);
+    const row = normalized.get(key);
+    normalized.set(key, { database: label, count: (row?.count ?? 0) + count, color: databaseColor(key) });
   }
-  const data = Array.from(normalized, ([database, count]) => ({ database, count }))
+  const data = [...normalized.values()]
     .sort((a, b) => b.count - a.count || a.database.localeCompare(b.database));
 
   return (
     <ProCard title={title} className="home-metric">
-      {loading ? <Skeleton active /> : !counts ? (
-        <Alert type="warning" showIcon title="分布统计暂不可用"
-          action={<Button size="small" onClick={retry}>重试</Button>} />
-      ) : !data.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无统计记录" /> : (
-        <div className="workbench-breakdown">
-          <Bar
-            height={Math.max(206, 40 + data.length * 29)}
-            autoFit
-            data={data}
-            xField="database"
-            yField="count"
-            axis={{ x: { title: false }, y: { title: false, tickFilter: (tick: number) => Number.isInteger(tick) } }}
-            tooltip={{ items: [{ channel: 'y', name: '数量' }] }}
-            style={{ fill: '#1677ff' }}
-          />
-        </div>
-      )}
+      <div className="workbench-breakdown" aria-busy={loading}>
+        {loading && !counts ? <ChartSkeleton /> : !counts ? (
+          <div className="workbench-panel-state workbench-reveal">
+            <Alert type="warning" showIcon title="分布统计暂不可用"
+              action={<Button size="small" onClick={retry}>重试</Button>} />
+          </div>
+        ) : !data.length ? (
+          <div className="workbench-panel-state workbench-reveal">
+            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无统计记录" />
+          </div>
+        ) : (
+          <div className="workbench-breakdown-scroll workbench-reveal" inert={loading}>
+            <Bar
+              height={Math.max(206, 40 + data.length * 29)}
+              autoFit
+              animate={false}
+              data={data}
+              xField="database"
+              yField="count"
+              axis={{ x: { title: false }, y: { title: false, tickFilter: (tick: number) => Number.isInteger(tick) } }}
+              tooltip={{ items: [{ channel: 'y', name: '数量' }] }}
+              colorField="database"
+              scale={{ color: { domain: data.map(({ database }) => database), range: data.map(({ color }) => color) } }}
+              legend={false}
+            />
+          </div>
+        )}
+        {loading && counts && <ChartLoadingOverlay>正在刷新统计</ChartLoadingOverlay>}
+      </div>
     </ProCard>
   );
 }

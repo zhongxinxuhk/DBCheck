@@ -3,11 +3,12 @@
 
 import { ArrowRightOutlined } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components/card';
-import { Alert, Button, Col, Flex, Row, Skeleton, Statistic } from 'antd';
+import { Alert, Button, Col, Flex, Row, Statistic } from 'antd';
 import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 
 import { requestJson } from '../../api/client';
+import { ActivityFallback, BreakdownFallback } from './Loading';
 
 const Breakdown = lazy(() => import('./Breakdown'));
 const InspectionActivity = lazy(() => import('./InspectionActivity'));
@@ -72,9 +73,9 @@ export default function Home({ routes, canViewTrends }: { routes: WorkspaceItem[
         {metrics.map(({ title, value }) => (
           <Col key={title} xs={12} md={8} xl={4}>
             <ProCard className="home-metric">
-              <Skeleton loading={loading} active title={false} paragraph={{ rows: 1 }}>
-                <Statistic title={title} value={value ?? '—'} />
-              </Skeleton>
+              <Statistic title={title} value={value ?? '—'} loading={loading && value === undefined}
+                aria-busy={loading && value === undefined}
+                classNames={{ content: 'workbench-reveal' }} />
             </ProCard>
           </Col>
         ))}
@@ -84,10 +85,10 @@ export default function Home({ routes, canViewTrends }: { routes: WorkspaceItem[
           <Button size="small" onClick={retry}>重试</Button>
         } />
       )}
-      <Suspense fallback={<ProCard><Skeleton active /></ProCard>}>
+      <Suspense fallback={<ActivityFallback canViewTrends={canViewTrends} />}>
         <InspectionActivity canViewTrends={canViewTrends} />
       </Suspense>
-      <Suspense fallback={<ProCard><Skeleton active /></ProCard>}>
+      <Suspense fallback={<BreakdownFallback />}>
         <Breakdown types={types ?? []} inspections={counts?.inspection_by_db}
           loading={loading} retryOverview={retry} />
       </Suspense>

@@ -81,11 +81,6 @@ body {
   min-width: 0;
 }
 
-.workbench-breakdown {
-  max-height: 22rem;
-  overflow-y: auto;
-}
-
 .home-metric,
 .home-entry {
   height: 100%;
@@ -99,4 +94,106 @@ body {
   border-radius: 0.625rem;
   background: #eaf3ff;
   color: #1455a4;
+}
+
+.workbench-chart-surface {
+  height: 240px;
+  margin-top: 4px;
+}
+
+.workbench-activity-body,
+.workbench-breakdown {
+  position: relative;
+}
+
+.workbench-activity-body {
+  min-height: 266px;
+}
+
+.workbench-activity-body > .workbench-reveal {
+  min-height: inherit;
+}
+
+@media (max-width: 991px) {
+  .workbench-activity-body {
+    min-height: 552px;
+  }
+}
+
+.workbench-breakdown {
+  height: 228px;
+}
+
+.workbench-breakdown-scroll {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.workbench-panel-state {
+  display: grid;
+  min-height: inherit;
+  height: 100%;
+  place-items: center;
+}
+
+.workbench-chart-skeleton {
+  height: 100%;
+  min-height: 12rem;
+  border-radius: 8px;
+  background:
+    linear-gradient(105deg, transparent 25%, #fff9 45%, transparent 65%) 120% 0 / 240% 100%,
+    repeating-linear-gradient(0deg, #edf1f5 0 1px, transparent 1px 42px) #f7f9fc;
+  animation: workbench-shimmer 1.35s ease-in-out infinite;
+}
+
+.workbench-chart-overlay {
+  position: absolute;
+  z-index: 1;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  border-radius: 8px;
+  background: #ffffffb3;
+}
+
+.workbench-chart-loading {
+  animation: workbench-fade-in 140ms ease-out 100ms both;
+}
+
+.workbench-loading-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 1px solid #dbe6f3;
+  border-radius: 999px;
+  background: #fff;
+  color: #1e426d;
+  box-shadow: 0 2px 8px #12345a12;
+}
+
+.workbench-reveal {
+  animation: workbench-fade-in 180ms ease-out both;
+}
+
+@keyframes workbench-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes workbench-shimmer {
+  to { background-position: -100% 0, 0 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .workbench-chart-skeleton,
+  .workbench-chart-loading,
+  .workbench-reveal,
+  .workbench-home .ant-spin-dot-spin,
+  .workbench-home .ant-spin-dot-item,
+  .workbench-home .ant-skeleton-title,
+  .workbench-home .ant-skeleton-title::after {
+    animation: none !important;
+  }
 }
