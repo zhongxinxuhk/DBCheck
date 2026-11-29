@@ -67,20 +67,23 @@ body {
   object-fit: contain;
 }
 
-.login-wordmark,
-.home-wordmark {
+.login-wordmark {
   display: block;
   width: min(100%, 14rem);
   height: auto;
 }
 
-.home-welcome {
-  background: linear-gradient(110deg, #eaf3ff 0%, #f6fbff 66%, #e7f7f3 100%);
-  border: 1px solid #d7e7f6;
+.workbench-home {
+  padding-block: 8px 24px;
 }
 
-.home-welcome .home-heading {
-  margin: 0.35rem 0 0;
+.workbench-chart {
+  min-width: 0;
+}
+
+.workbench-breakdown {
+  max-height: 22rem;
+  overflow-y: auto;
 }
 
 .home-metric,
