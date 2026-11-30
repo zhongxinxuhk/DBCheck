@@ -1,5 +1,9 @@
 # AGENTS.md — 给 AI 编码助手的强制约束 / Mandatory Rules for AI Coding Agents
 
+> 本文件对本仓库内的所有开发 Agent、子 Agent 和自动修改代码的工具生效，涵盖分析后写入、实现、测试、脚本、迁移、打包和发布。任务开始时必须阅读本文件及目标目录适用的 `AGENTS.md`，委派时必须传递适用约束，主 Agent 负责核验结果。本文件中的「必须」「不得」属于交付门禁。规则有冲突时，以用户最新明确要求为准，并保留适用的上游许可义务。
+>
+> Every coding agent, delegated agent and automated editor must read this file and applicable directory instructions before work. The lead agent is responsible for compliance and evidence. “必须” and “不得” denote mandatory requirements and prohibitions. The project-specific requirements in §§12–16 apply to all agents.
+
 ## 当前自研文件与页面署名规则（2026-11-12 用户更新）
 
 本节优先于下方历史条款中的新增文件署名和页面展示要求。
@@ -287,12 +291,44 @@ headers, branding or NOTICE text.
 
 ## 11. 正式发行包依赖与验证 / Release Dependencies and Verification
 
-- Windows x64、Linux x64 和 Linux ARM64 的正式包，以及 Windows/Linux 合并包，解压后应能离线启动。每个架构必须随包包含应用所需的 Python 运行时和锁定依赖、Java 运行时及 JVM、已登记并获准分发的 JDBC JAR 和运行所需的原生扩展及配套 DLL/so。保留厂商许可及其要求的归属说明。
-- 更新 JDBC 后，同步更新 `build/portable/jdbc-manifest.json` 和驱动登记。构建从当前提交读取已锁定的 JAR，校验 SHA-256 及核心数据库驱动类。正式发布构建不得临时从 Maven Central 或厂商网站补下载 JDBC，也不得因下载失败、驱动缺失或校验失败而跳过该驱动。SQL Server 的历史兼容驱动和 Oracle、GBase 8a/8s、达梦的随包驱动与最新驱动一起保留。
-- Windows 和 Linux 必须随包带达梦 dmPython、达梦客户端和 TLS 共享库，保留厂商要求的目录结构。正式包须包含无需额外安装厂商客户端即可使用的连接路径，例如 SQL Server 的 pytds/JDBC、Oracle 的 Thin/JDBC 和 GBase 8a 的直连/JDBC。Oracle Instant Client 厚模式与 Microsoft ODBC 系统驱动属于厂商额外组件，若需纳入发行版，先确认具体版本的再分发与安装条款，并写明适用平台、依赖及验证方式。
-- 发版前在各目标系统和架构执行冻结程序自检，验证包内模块导入、随包 JVM、原生库和 JDBC 清单，同时执行 Windows 数据迁移到各目标平台的验证。任何一步失败都必须阻止发布。缺少构建机、实际驱动或测试环境时，在交付说明标明未验证的项目。
+- 正式桌面客户端仅发布 **Windows x86_64**。ZIP 命名为 `DBPulse-Windows-x86_64.zip`，包内顶层目录为 `DBPulse-Windows-x86_64`，最新版下载使用 `releases/latest/download/DBPulse-Windows-x86_64.zip`。版本必须记录在 Git 标签、程序和清单中。Linux 源码运行及服务端容器继续按各自流程维护。
+- Windows 客户端解压后必须能够离线启动。随包包含 Python 运行时与锁定依赖、Java 运行时及 JVM、获准分发的 JDBC JAR、原生扩展、达梦 dmPython、达梦客户端与 TLS 库。保留厂商目录结构、许可证及归属。必须保有无需额外安装厂商客户端的连接路径，例如 SQL Server 的 pytds/JDBC、Oracle 的 Thin/JDBC 和 GBase 8a 的直连/JDBC。纳入 Oracle Instant Client 或 Microsoft ODBC 系统驱动前，必须核实该版本的再分发条款、平台、依赖和验证方式。
+- 更新 JDBC 时必须同步维护 `build/portable/jdbc-manifest.json` 与驱动登记。正式构建必须使用当前提交锁定的 JAR，校验 SHA-256 与核心驱动类。缺失、校验失败或许可不符必须阻止发布。保留已支持的 SQL Server 历史兼容驱动及 Oracle、GBase 8a/8s、达梦驱动。
+- 发版必须通过 Windows x86_64 冻结程序和离线启动检查，验证内嵌前端、JVM、原生库、JDBC 清单、安装包校验值和原目录更新时的数据保留。发行说明必须标注对应版本与可用的升级路径。缺少目标环境或门禁失败时，必须报告具体缺项并阻止正式发布。
 
-- Each supported Windows x64, Linux x64, and Linux ARM64 release and the combined Windows/Linux bundle must launch offline after extraction. Include the Python runtime and locked runtime dependencies, a Java runtime and JVM, approved JDBC JARs, and the platform-specific native extensions and companion libraries. Preserve vendor licensing and notices.
-- Update `build/portable/jdbc-manifest.json` and driver registration when changing JDBC inputs. Build from the checked-out JARs and verify each pinned SHA-256 and the core driver classes. Release jobs must fail when JDBC inputs are missing or invalid. Preserve the supported legacy SQL Server versions along with the other bundled drivers.
-- Ship dmPython with its client and TLS libraries on Windows and Linux. Keep self-contained connection modes available. Treat vendor components such as Oracle Instant Client Thick mode and the system Microsoft ODBC driver according to their specific redistribution and installation terms.
-- Gate publication on frozen application checks on each target OS and architecture, on the bundled JVM, native driver and JDBC inventory, and on migration verification from Windows to each target. Report any verification that could not be completed.
+The sole desktop release is Windows x86_64, with stable ZIP, extraction and download paths. A release must pass frozen Windows runtime, bundled dependency, embedded UI, checksum and in-place update verification. Keep the offline runtimes, pinned and permitted drivers, licenses and native libraries in the package.
+
+## 12. 任务范围与变更控制 / Change Control
+
+- 开始前必须确认任务范围、改动入口、兼容对象和验收条件。先检查当前分支、工作区、测试及现有实现，修改通过正常入口运行的共用逻辑。对已有的用户改动必须保留，与当前任务共同修改一个文件时只提交当前任务的差异。
+- 必须按第 10 节从最新本地 `main` 开发和收尾。工作区有其他改动时使用独立分支或 worktree 隔离。不得擅自清理、重置、覆盖或提交他人的工作，也不得把调试产物、测试数据库、密钥或未脱敏日志加入版本库。
+- 数据库、接口、配置和文件格式变更必须验证已有数据及调用路径。涉及重试、并发、中断、升级或回滚时，必须明确失败后保留的状态，并覆盖本次变更影响的失败路径。
+- 不得以跳过测试、弱化断言、屏蔽错误、增加无界重试或放宽既有安全限制的方式使检查通过。必须修复原因或报告阻塞。合并、推送和发布必须符合第 10、11 节；仅在用户明确要求时推送。
+
+## 13. 正式前端与接口联调 / Embedded Frontend and API
+
+- 正式前端继续使用现有内嵌模板与构建入口。开发中的 `frontend-react` 保持独立构建和联调，在用户明确批准切换正式入口前，不得将其产物纳入正式客户端或改写正式默认路由。
+- 调整前后端接口时必须同时核对服务端与使用该接口的前端，覆盖路径及方法、请求与响应结构、鉴权、错误处理和旧调用方。涉及独立联调时须验证开发代理或地址配置，生产配置不得固化开发机地址、令牌或跨域例外。
+- 涉及 UI 的改动必须通过正式入口实际验证受影响流程。根据范围覆盖登录、页面加载、关键操作、空态、失败提示及重试。改到 `frontend-react` 时还必须通过其类型检查与构建。仅构建成功不能作为交互通过的证据。
+
+## 14. 全库型连接与巡检保护 / Database Session Safety
+
+- 每个数据库类型及受支持的驱动路径都必须遵守连接预算和会话生命周期。手工和定时巡检、监控、连接测试、重试与回退必须共用适用的目标限额，按实际实例及账号识别，避免同一目标通过多个数据源、线程或进程绕过限制。优先复用 `modules/inspection/sql_safety.py` 的租约和集中限流机制。
+- 必须在连接前取得额度。连接、读取和查询必须有明确超时，重试必须有上限并退避。任务完成、失败、超时、取消及驱动切换时，必须关闭或安全归还连接与游标，清理事务和租约。池化连接必须设置可验证的上限及空闲回收机制。超时后若操作仍占用数据库资源，必须继续计入额度。
+- 达到预算或遇到数据库连接耗尽时必须有界等待、取消或跳过当前任务，给出可定位的提示。不得绕开限制、自动提高生产连接上限、抢占业务会话或无限重连。连接预算须依据业务峰值、数据库保留余量、驱动行为和巡检负载确定。
+- 默认使用专用低权限巡检账号和只读操作。区分网络可达、认证、授权、握手和实际查询阶段；不得把“本地管理工具可连接”当作巡检账号和驱动链路已通过。故障诊断应记录库型、驱动、阶段、错误码及限额情况，避免泄露密码、令牌、密钥和完整连接串。
+- 修改连接生命周期或资源限制时，至少验证正常释放、异常和取消释放、超时、并发超限及重试行为。若欠缺实际数据库或驱动，必须标明验证范围与未验证场景。
+
+## 15. 更新体验、数据与回滚 / Update and Data Integrity
+
+- 在线和离线更新必须走统一的安装与校验路径。在替换程序前验证包格式、版本、架构与完整性；在线更新须验证正式发行资产及其校验值。更新耗时阶段必须持续显示进度或阶段状态，能计算时显示真实进度，未知总量时使用阶段提示。失败信息必须说明阶段与现有处置结果。
+- 在线更新确认窗必须读取目标版本 GitHub 发行说明中「迭代详情」的原文，沿用发布模板的分组、顺序和链接。正文缺失时显示明确提示。改动发行说明或包名时，必须同时检查弹窗、下载规则、旧客户端和离线过渡路径。
+- 安装与更新包不得携带真实用户数据、密钥或账号状态。原目录升级必须保护用户账号、数据源、加密密钥、巡检历史和报告、定时任务、授权、证书引用与用户规则。迁移应优先使用现有迁移能力，目标有冲突或源不明确时停止并说明原因。
+- 替换前须确认后台停止，并取得可恢复的数据和程序备份。SQLite 数据库与其必要的伴随状态须一致保存。启动或健康检查失败时须先停止新版，再回滚程序及数据。无法确认停服或恢复时，必须保留备份和诊断信息并明确报告，不得宣称已恢复。
+- 涉及更新、迁移或回滚的修改必须覆盖成功升级、旧数据可读、校验失败、替换中断、启动失败回滚，以及可能受影响的旧包过渡。正式包还须在 Windows 上实际验证原目录更新。
+
+## 16. 验证与交付证据 / Verification and Handoff
+
+- 代码修改必须执行第 8、10 节要求的许可证、测试和差异检查，并按风险执行相关回归。影响发布、模板、数据库兼容或可移植性时，须运行对应的仓库验证脚本及流水线门禁。纯文档改动按第 10 节执行。
+- 新发现的回归必须先用最小、可复现的用例确认，再验证修复。涉及数据、账号、服务或打包的检查须使用隔离环境和脱敏样本。真实生产变更必须有明确授权。
+- 交付说明必须明确受影响范围、执行的检查和结果、未验证环境、提交及发布状态。区分本地合并、远程推送、构建排队和实际发布。任何强制门禁失败都必须修复或作为阻塞报告。
