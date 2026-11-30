@@ -372,6 +372,34 @@ def test_portable_update_preserves_shared_user_rules_and_marker(tmp_path):
     assert Path(result["backup"]).is_dir()
 
 
+def test_locked_program_directory_is_never_deleted_by_backup_fallback(tmp_path, monkeypatch):
+    installation = standalone_installation(tmp_path)
+    internal = installation / "_internal"
+    updater = OfflineUpdate(installation)
+    prepared = updater.prepare(standalone_package(tmp_path))
+    rename = Path.rename
+    attempts = []
+
+    def locked_rename(source, destination):
+        if source == internal:
+            attempts.append(destination)
+            error = PermissionError("Windows directory is locked")
+            error.winerror = 5
+            raise error
+        return rename(source, destination)
+
+    monkeypatch.setattr(Path, "rename", locked_rename)
+    monkeypatch.setattr("modules.desktop.offline_update.time.sleep", lambda _: None)
+    with pytest.raises(OfflineUpdateError, match="已回滚.*无法移动程序文件"):
+        updater.apply(prepared)
+    assert len(attempts) == 60
+    assert not (prepared.backup / "previous/_internal").exists()
+    assert (internal / "app.txt").read_text() == "old app"
+    assert (installation / "dbcheck.exe").read_bytes() == pe_bytes("old-dbcheck")
+    assert (installation / "data/secret.txt").read_text() == "keep this"
+    assert json.loads((installation / "version.json").read_text())["version"] == "v1.0.6"
+
+
 def test_failed_health_check_rolls_back_everything(tmp_path):
     installation = standalone_installation(tmp_path)
     updater = OfflineUpdate(installation)
