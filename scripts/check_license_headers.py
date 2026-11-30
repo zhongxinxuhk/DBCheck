@@ -96,7 +96,7 @@ LOCAL_HEADER_LINES = [
     f"# SPDX-License-Identifier: {LOCAL_SPDX}",
 ]
 
-LOCAL_LICENSE_FILE = "LICENSE-PolyForm-Noncommercial-1.0.0.txt"
+LOCAL_LICENSE_FILE = "LICENSE-PolyForm-Noncommercial-1.0.0"
 COMMERCIAL_LICENSE_FILE = "LICENSE-COMMERCIAL.md"
 
 # A PolyForm SPDX line placed in a comment/template header. Upstream-derived

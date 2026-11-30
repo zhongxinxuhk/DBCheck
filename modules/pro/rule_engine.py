@@ -1043,6 +1043,11 @@ def fill_missing_metrics(db_type, context, conn):
             if canonical in {'mysql', 'mariadb', 'tidb', 'oceanbase'}:
                 from modules.inspection.replication_sql import replication_sql_for
                 sql = replication_sql_for(canonical, version, key) or sql
+            if canonical == 'gbase8a':
+                from modules.inspection.sql_safety import gbase8a_catalog_scope_error
+
+                if gbase8a_catalog_scope_error(sql):
+                    continue
             if canonical == 'pg':
                 from modules.inspection.postgresql_compat import adapt_postgresql_sql
                 sql = adapt_postgresql_sql(sql, version, key)

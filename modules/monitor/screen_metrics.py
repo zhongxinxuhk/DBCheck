@@ -103,13 +103,6 @@ MYSQL_REPL_SQL8 = "SHOW REPLICA STATUS"
 # 8a 的 SHOW GLOBAL STATUS 不支持 MySQL 5.7+ 的 WHERE 过滤语法，取全量后由
 # collect_extra 按 Variable_name 解析；集群无 MySQL 主从复制，故不采 repl。
 GBASE8A_STAT_SQL = "SHOW GLOBAL STATUS"
-GBASE8A_TBS_SQL = (
-    "SELECT table_schema AS name, "
-    "ROUND(SUM(COALESCE(data_length, 0)) / 1048576, 1) AS total_mb "
-    "FROM information_schema.tables "
-    "WHERE table_schema NOT IN ('information_schema', 'gbase', 'gclusterdb', 'performance_schema') "
-    "GROUP BY table_schema ORDER BY total_mb DESC LIMIT 10"
-)
 
 # ── OceanBase（MySQL 租户）专属 ──
 # OB 的 SHOW GLOBAL STATUS 不提供 Queries / Com_commit / Com_rollback / Innodb_*
@@ -509,7 +502,8 @@ def screen_sqls(db_type):
     if sqls and normalize_db_type(db_type) == 'gbase8a':
         # 8a 复用 mysql family 的计数器解析，但替换为 8a 兼容的 STATUS/TBS SQL；
         # 集群无 MySQL 主从复制，移除 repl 键让 q() 直接返回 None，不刷错误日志。
-        sqls = dict(sqls, stat=GBASE8A_STAT_SQL, tbs=GBASE8A_TBS_SQL)
+        sqls = dict(sqls, stat=GBASE8A_STAT_SQL)
+        sqls.pop('tbs', None)  # Capacity is a scoped inspection task, not a recurring catalog scan.
         sqls.pop('repl', None)
         sqls.pop('repl8', None)
     return sqls or {}

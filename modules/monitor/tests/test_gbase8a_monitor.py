@@ -34,8 +34,6 @@ def test_gbase8a_uses_mysql_screen_family_with_8a_sql():
                     {'variable_name': 'Com_commit', 'value': '7'},
                     {'variable_name': 'Com_rollback', 'value': '1'},
                 ]
-            if sql == screen_metrics.GBASE8A_TBS_SQL:
-                return [{'name': 'biz', 'total_mb': '12.5'}]
             raise AssertionError('unexpected SQL: %s' % sql)
 
     engine = FakeEngine()
@@ -43,8 +41,8 @@ def test_gbase8a_uses_mysql_screen_family_with_8a_sql():
 
     assert counters['questions'] == 120
     assert counters['com_commit'] == 7
-    assert extras['tbs'] == [{'name': 'biz', 'total_mb': 12.5,
-                              'free_mb': None, 'free_pct': None}]
+    assert extras['tbs'] is None
+    assert engine.sqls == [screen_metrics.GBASE8A_STAT_SQL]
     assert screen_metrics.GBASE8A_STAT_SQL in engine.sqls
     # 8a 无 MySQL 主从复制，不应再执行 SHOW SLAVE/REPLICA STATUS
     assert all('SLAVE STATUS' not in sql and 'REPLICA STATUS' not in sql

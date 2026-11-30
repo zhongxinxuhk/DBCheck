@@ -142,6 +142,12 @@ def _query_batch(payload, options):
         for i, sql in enumerate(queries):
             warning_count = len(getattr(conn, 'warnings', []))
             try:
+                if db_type == 'gbase8a':
+                    from modules.inspection.sql_safety import gbase8a_catalog_scope_error
+
+                    reason = gbase8a_catalog_scope_error(sql)
+                    if reason:
+                        raise ValueError(reason)
                 cur = conn.cursor()
                 try:
                     cur.execute(sql)
