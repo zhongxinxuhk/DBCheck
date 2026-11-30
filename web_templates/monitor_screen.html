@@ -1203,6 +1203,7 @@ function renderMatrix(){
     var alerts = [];
     if (n.status === 'down' || n.status === 'crit' || n.status === 'warn') alerts.push('<span class="al" style="color:' + cssCol + '">' + stTxt + '</span>');
     if (n.err) alerts.push('<span class="al" style="color:var(--crit)">⚠</span>');
+    if (n.collection_pending) alerts.push('<span class="al">' + esc(S.st_pending) + '</span>');
     if (alerts.length) r4 += ' · ' + alerts.join(' ');
     var cu = n.conn ? (n.conn.usage_pct || 0) : 0;
     var cuBar = cu > 0 ? '<span class="cu" style="width:' + Math.min(cu, 100).toFixed(0) + '%;background:' +
@@ -2533,7 +2534,10 @@ async function poll(){
     hideError();
     refresh(data);
   } catch (e) {
-    if (revision === overviewRevision && !historyMode) showError(S.fetch_error);
+    if (revision === overviewRevision && !historyMode) {
+      pollStartedAt = Date.now();
+      showError(S.fetch_error);
+    }
   }
 }
 

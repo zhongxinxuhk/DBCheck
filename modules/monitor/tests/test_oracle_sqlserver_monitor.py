@@ -5,6 +5,7 @@
 
 import sys
 import types
+from unittest.mock import Mock
 
 import pytest
 
@@ -378,3 +379,38 @@ def test_waiting_is_distinct_from_blocked_in_sqlserver_and_dm8(monkeypatch):
     for family in ('sqlserver', 'dm'):
         result = engine._collect_conn('one', family, family)
         assert result['connections'] == {'active': 1, 'idle': 1, 'blocked': 1}
+
+
+
+@pytest.mark.parametrize('db_type', ['mysql', 'redis'])
+def test_screen_does_not_report_occupied_endpoint_as_down(monkeypatch, db_type):
+    inst = {'id': 'fixture', 'db_type': db_type, 'host': 'db.example', 'port': 1234}
+    from modules.monitor import engine as engine_module
+
+    engine = MonitorEngine()
+    engine.probe = Mock(side_effect=AssertionError('busy endpoint must not be probed'))
+    monkeypatch.setattr(engine_module, 'get_monitor_engine', lambda: engine)
+    manager = Mock()
+    manager.get_all_instances_decrypted.return_value = [inst]
+    monkeypatch.setattr('modules.pro.instance_manager.get_instance_manager', lambda: manager)
+    monkeypatch.setattr(engine_module, 'get_instance_manager', lambda: manager)
+    monkeypatch.setattr(engine_module, 'run_monitor_worker', Mock(return_value={'status': 'deferred'}))
+    monkeypatch.setattr(screen_metrics, 'run_monitor_worker', Mock(return_value={'status': 'deferred'}))
+    tracker = Mock()
+    monkeypatch.setattr('modules.monitor.alert_notify.get_alert_tracker', lambda: tracker)
+    collector = screen_metrics.ScreenCollector()
+    try:
+        engine._do_collect()
+        collector._round()
+        pending = collector.get_snapshot()['fixture']
+        assert pending['status'] == 'pending'
+        assert pending.get('err') is None
+        assert tracker.update.call_args.args[0][0]['status'] == 'pending'
+        collector._commit_snap({**pending, 'status': 'ok', 'deferred': False, 'conn': {'total': 42}})
+        collector._round()
+        latest = collector.get_snapshot()['fixture']
+        assert latest['status'] == 'ok' and latest['conn']['total'] == 42
+        engine.probe.assert_not_called()
+    finally:
+        engine._executor.close()
+        collector._executor.close()

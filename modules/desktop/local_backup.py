@@ -74,7 +74,7 @@ class LocalBackup:
                     path.relative_to(base) if base.is_dir() else Path("overrides.yaml")
                 )
                 if scope == "data":
-                    if relative.parts[0] == "backups" or relative.parts[:2] == (
+                    if relative.parts[0] in {"backups", "gbase8a_connection_backoff"} or relative.parts[:2] == (
                         "objstore",
                         "staging",
                     ):
@@ -437,6 +437,10 @@ class LocalBackup:
                     shutil.copyfileobj(reader, writer, length=1024 * 1024)
                 if path.stat().st_size != item["size"] or _hash(path) != item["sha256"]:
                     raise ValueError("备份内容校验失败：" + item["path"])
+                # Earlier exporters bundled this short-lived GBase 8a cooldown.
+                # Verify it under the old manifest, then leave it out of restored data.
+                if item["path"].startswith("data/gbase8a_connection_backoff/"):
+                    path.unlink()
         self._validate_data(stage)
         return manifest
 

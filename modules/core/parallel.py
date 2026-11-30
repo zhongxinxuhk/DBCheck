@@ -44,12 +44,19 @@ class RoundExecutor:
         while pending or current:
             if deadline is not None and time.monotonic() >= deadline:
                 break
-            while pending and len(self._active) < workers:
+            active_keys = set(self._active.values())
+            for _ in range(len(pending)):
+                if len(self._active) >= workers:
+                    break
                 idx, item, item_key = pending.popleft()
                 if item_key in older_keys:
                     continue
+                if item_key in active_keys:
+                    pending.append((idx, item, item_key))
+                    continue
                 future = self._pool.submit(func, item)
                 self._active[future] = item_key
+                active_keys.add(item_key)
                 current[future] = idx
             if not self._active or (not pending and not current):
                 break

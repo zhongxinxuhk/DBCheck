@@ -1186,30 +1186,50 @@ def _wait_health(url: str, expected: bool, timeout: float, interval: float = 1.0
         time.sleep(interval)
 
 
-def _stop_backend_from_metadata(data_root: Path, log: Path) -> bool:
-    record = _read_json(data_root / "data" / "desktop_process.json")
-    try:
-        process_id = int(record.get("pid") or 0)
-        started = float(record.get("started") or 0)
-    except (TypeError, ValueError):
-        return False
-    if not process_id:
-        return True
+def stop_backend_process_tree(process) -> None:
+    """Stop and verify the backend and its database worker processes."""
     import psutil
 
     try:
-        process = psutil.Process(process_id)
-        if abs(process.create_time() - started) > 0.01:
-            return True
+        processes = [*process.children(recursive=True), process]
+    except psutil.NoSuchProcess:
+        return
+    try:
         subprocess.run(
-            ["taskkill", "/PID", str(process_id), "/T", "/F"],
+            ["taskkill", "/PID", str(process.pid), "/T", "/F"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=20,
         )
-        process.wait(timeout=10)
+    finally:
+        _, alive = psutil.wait_procs(processes, timeout=10)
+        if alive:
+            raise OfflineUpdateError("后台或数据库采集子进程仍在运行，已停止更新或恢复")
+
+
+def _stop_backend_from_metadata(data_root: Path, log: Path, executable: Path) -> bool:
+    metadata = data_root / "data" / "desktop_process.json"
+    record = _read_json(metadata)
+    if not record:
+        return not metadata.exists()
+    try:
+        process_id = int(record.get("pid") or 0)
+        started = float(record.get("started") or 0)
+    except (TypeError, ValueError):
+        return False
+    if process_id <= 0 or started <= 0:
+        return False
+    import psutil
+
+    try:
+        process = psutil.Process(process_id)
+        if abs(process.create_time() - started) > 0.01:
+            return True
+        if Path(process.exe()).resolve() != executable:
+            return False
+        stop_backend_process_tree(process)
         _helper_log(log, "stopped updated backend pid=" + str(process_id))
         return True
     except psutil.NoSuchProcess:
@@ -1276,8 +1296,11 @@ def run_update_helper(transaction_path, progress=None) -> dict:
     if process_id and not _wait_process_exit(process_id, 180.0):
         raise OfflineUpdateError("等待启动器退出超时，未修改程序文件")
     health_url = "http://127.0.0.1:5003/api/v1/health"
+    backend = installation / "dbcheck.exe"
+    if not _stop_backend_from_metadata(data_root, log, backend):
+        raise OfflineUpdateRecoveryRequired("未能确认原后台及数据库采集进程已停止，已取消更新")
     if not _wait_health(health_url, False, 30.0, 0.5):
-        _helper_log(log, "service is still healthy; update cancelled")
+        _helper_log(log, "backend has not stopped; update cancelled")
         raise OfflineUpdateError("后台服务仍在运行，已取消离线更新")
 
     updater = OfflineUpdate(installation, data_root=data_root)
@@ -1380,7 +1403,7 @@ def run_update_helper(transaction_path, progress=None) -> dict:
             except (OSError, subprocess.TimeoutExpired):
                 failures.append("新版启动器未能停止")
         if launcher_process is not None and (
-            not _stop_backend_from_metadata(data_root, log)
+            not _stop_backend_from_metadata(data_root, log, backend)
             or not _wait_health(health_url, False, 30.0, 0.5)
         ):
             failures.append("新版后台服务未能停止")

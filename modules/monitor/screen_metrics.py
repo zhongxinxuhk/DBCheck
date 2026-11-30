@@ -48,6 +48,7 @@ from modules.monitor.queries import normalize_db_type
 from modules.monitor import history_store  # 历史回放存储层（P2-4，仅非敏感白名单字段落库）
 from modules.monitor.native_collect import NATIVE_DB_TYPES
 from modules.monitor.worker_transport import run_monitor_worker
+from modules.inspection.sql_safety import DatabaseSessionBusy, inspection_endpoint
 
 _log = logging.getLogger('dbcheck.monitor')
 
@@ -539,6 +540,8 @@ def collect_extra(engine, instance_id, db_type, *, query=None):
             return None
         try:
             return query(sqls[key])
+        except DatabaseSessionBusy:
+            raise
         except Exception as e:
             # stat（性能计数）查询失败不再静默：分类为权限提示码，
             # 由大屏前端转成可读文案（SQL Server 缺 VIEW SERVER STATE 最常见）。
@@ -1010,7 +1013,14 @@ class ScreenCollector:
                     self._round()
             except Exception:
                 _log.exception('大屏采集轮失败')
-            deadline = max(started + self.INTERVAL, time.monotonic() + 1)
+            with self._lock:
+                waiting_for_first = any(
+                    snap.get('status') == 'pending'
+                    and (snap.get('deferred') or not snap.get('err'))
+                    for snap in self._snap.values()
+                )
+            interval = min(3, self.INTERVAL) if waiting_for_first else self.INTERVAL
+            deadline = max(started + interval, time.monotonic() + 1)
             while (self._running and current is self._thread
                    and time.monotonic() < deadline):
                 time.sleep(min(0.5, max(0.0, deadline - time.monotonic())))
@@ -1052,7 +1062,12 @@ class ScreenCollector:
 
         # ── 增量采集：每个实例一完成即写入快照（先快的后慢的，随轮询渐进显现）──
         def do_one(inst):
-            return self._collect_one(engine, inst, conn_data, slow_data)
+            try:
+                return self._collect_one(engine, inst, conn_data, slow_data)
+            except DatabaseSessionBusy:
+                snap = self._pending_snap(inst, time.time())
+                snap['deferred'] = True
+                return snap
 
         def publish(index, snap, error):
             if error is not None:
@@ -1070,7 +1085,7 @@ class ScreenCollector:
         started = time.monotonic()
         results, errors, timed_out = self._executor.run(
             instances, do_one, workers=self.MAX_WORKERS, round_timeout=budget,
-            key=lambda inst: inst['id'], on_done=publish,
+            key=inspection_endpoint, on_done=publish,
         )
         for index in timed_out:
             snap = self._pending_snap(instances[index], time.time(), err='采集超时')
@@ -1165,6 +1180,8 @@ class ScreenCollector:
         if db_type in NATIVE_DB_TYPES:
             timeout = engine.QUERY_TIMEOUT
             nd = run_monitor_worker({'source': inst, 'nosql': True}, timeout)
+            if nd.get('status') == 'deferred':
+                raise DatabaseSessionBusy()
             if nd.get('fatal'):
                 nd = {'alive': False, 'err': nd['fatal']}
             if not nd.get('alive'):
@@ -1189,6 +1206,8 @@ class ScreenCollector:
         cd = conn_data.get(iid)
         if cd and cd.get('config_updated_at', inst.get('updated_at')) != inst.get('updated_at'):
             cd = None
+        if cd and cd.get('deferred'):
+            raise DatabaseSessionBusy()
         if not cd or cd.get('incomplete'):
             snap['status'] = 'pending'
             snap['stat_hint'] = (cd or {}).get('error')
@@ -1248,6 +1267,8 @@ class ScreenCollector:
             if extras.get('stat_hint') and not any(
                     v is not None for v in (counters or {}).values()):
                 snap['stat_hint'] = extras['stat_hint']
+        except DatabaseSessionBusy:
+            raise
         except Exception as e:
             print('[screen] extra 采集失败 %s: %s' % (snap['label'], e), flush=True)
 
@@ -1330,6 +1351,14 @@ class ScreenCollector:
             snap['host_res'] = _read_host_metrics(iid)
         except Exception:
             snap['host_res'] = None
+        if snap.get('deferred'):
+            with self._lock:
+                previous = self._snap.get(iid)
+                if previous is None or previous.get('status') == 'pending':
+                    self._snap[iid] = {k: v for k, v in snap.items() if k != 'counters'}
+                else:
+                    self._snap[iid] = {**previous, 'deferred': True}
+            return
         ts = snap.get('ts') or time.time()
         with self._lock:
             prev = self._prev.get(iid)
@@ -1540,6 +1569,7 @@ def _build_nodes(snap):
             'id': iid, 'name': s['name'], 'db_type': s['db_type'],
             'group': s.get('group') or 'default', 'host': s['host'], 'port': s['port'],
             'label': s['label'], 'status': s['status'], 'err': s.get('err') or s.get('conn_err'),
+            'collection_pending': bool(s.get('deferred')),
             'conn': s.get('conn'), 'slowq': s.get('slowq', 0),
             'qps': s.get('qps'), 'tps': s.get('tps'),
             'cache_hit_pct': s.get('cache_hit_pct'),

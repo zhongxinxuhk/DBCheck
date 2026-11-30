@@ -21,7 +21,9 @@ import psutil
 from modules.desktop.local_backup import LocalBackup, RecoveryRequired
 from modules.desktop.log_output import LogOutput
 from modules.desktop.maintenance import Maintenance, CrashRecovery
-from modules.desktop.offline_update import OfflineUpdate, OfflineUpdateError
+from modules.desktop.offline_update import (
+    OfflineUpdate, OfflineUpdateError, stop_backend_process_tree,
+)
 from modules.desktop.online_update import GitHubAuthenticationRequired, GitHubUpdate, RELEASES_URL
 from modules.desktop.windows_update_progress import UpdateProgressBar
 
@@ -154,17 +156,8 @@ class BackendProcess:
     def stop(self):
         with self.lock:
             if self.owned_running():
-                subprocess.run(
-                    ["taskkill", "/PID", str(self.pid), "/T", "/F"],
-                    check=True,
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-                    timeout=20,
-                )
                 try:
-                    psutil.Process(self.pid).wait(timeout=10)
+                    stop_backend_process_tree(psutil.Process(self.pid))
                 except psutil.NoSuchProcess:
                     pass
             self.pid = self.started = None
@@ -188,14 +181,17 @@ class BackendProcess:
 
             def stop_before_apply():
                 nonlocal resume
-                resume = self.owned_running()
-                if not resume and self.healthy():
+                running = self.owned_running()
+                if not running and self.healthy():
                     raise RuntimeError(
                         "检测到其他启动方式运行的服务，请先停止该服务后导入备份"
                     )
-                if resume:
-                    progress("正在停止服务以恢复备份…")
+                if running:
+                    progress("正在停止服务和数据库采集进程…")
                     self.stop()
+                    if not OfflineUpdate._wait_healthy(lambda: not self.healthy(), 15.0, 0.5):
+                        raise RuntimeError("后台服务仍在运行，已取消导入备份")
+                    resume = True
 
             try:
                 return LocalBackup(self.metadata.parent.parent).restore(
@@ -1803,6 +1799,7 @@ def main():
 
         def handoff():
             handed_off = False
+            stopped = False
             was_running = backend.owned_running()
             if not was_running and backend.healthy():
                 prepared.cleanup()
@@ -1818,6 +1815,7 @@ def main():
                         lambda: not backend.healthy(), 15.0, 0.5
                     ):
                         raise OfflineUpdateError("后台服务未能停止，已取消更新")
+                    stopped = True
                 updater.handoff(
                     prepared,
                     launcher_pid=os.getpid(),
@@ -1829,7 +1827,7 @@ def main():
             except Exception:
                 if not handed_off:
                     prepared.cleanup()
-                if was_running and not backend.owned_running():
+                if stopped and not backend.owned_running():
                     try:
                         backend.start()
                         recovery.intentional(True)

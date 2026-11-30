@@ -228,8 +228,12 @@ def main() -> int:
         print(json.dumps({'fatal': 'bad payload: %s' % e}))
         return 2
 
+    from modules.inspection.sql_safety import DatabaseSessionBusy
+
     try:
         result = _collect(payload)
+    except DatabaseSessionBusy:
+        result = {'status': 'deferred'}
     except Exception as e:  # noqa: BLE001
         result = {'fatal': str(e)[:300]}
 
