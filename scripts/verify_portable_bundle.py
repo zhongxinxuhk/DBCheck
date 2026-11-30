@@ -116,6 +116,43 @@ class PortableChecks(unittest.TestCase):
         with self.assertRaises(ValueError):portable.import_installation(old,self.bundle)
         self.assertFalse((self.bundle/'data').exists())
 
+    def test_import_preserves_legacy_config_and_bundled_driver(self):
+        old, _ = self.old_installation()
+        legacy = old / '_internal'
+        legacy.mkdir()
+        (legacy / 'dbc_config.json').write_text('{"old_config": true}')
+        old_drivers = old / 'drivers'
+        old_drivers.mkdir()
+        (old_drivers / 'bundled.jar').write_bytes(b'old')
+        (old_drivers / 'custom.jar').write_bytes(b'custom')
+        drivers = self.bundle / 'drivers'
+        drivers.mkdir()
+        (drivers / 'bundled.jar').write_bytes(b'verified')
+        portable.import_installation(old, self.bundle)
+        self.assertEqual((self.bundle / 'data/dbc_config.json').read_text(), '{"old_config": true}')
+        self.assertEqual((drivers / 'bundled.jar').read_bytes(), b'verified')
+        self.assertEqual((drivers / 'custom.jar').read_bytes(), b'custom')
+
+    def test_import_requires_a_single_source_when_both_data_locations_have_databases(self):
+        old, _ = self.old_installation()
+        legacy = old / '_internal/data'
+        legacy.mkdir(parents=True)
+        (legacy / 'legacy.db').touch()
+        with self.assertRaisesRegex(ValueError, '都包含数据库'):
+            portable.import_installation(old, self.bundle)
+        self.assertFalse((self.bundle / 'data').exists())
+
+    def test_import_requires_review_of_a_nested_legacy_data_directory(self):
+        old, _ = self.old_installation()
+        data = old / 'data'
+        nested = data / 'data'
+        nested.mkdir()
+        (data / 'configuration.db').rename(nested / 'configuration.db')
+        with self.assertRaisesRegex(ValueError, '嵌套'):
+            portable.import_installation(old, self.bundle)
+        self.assertTrue((nested / 'configuration.db').is_file())
+        self.assertFalse((self.bundle / 'data').exists())
+
     def test_external_ssh_and_ca_files_become_portable_references(self):
         external=self.root/'outside key.pem';external.write_text('fixture key content')
         with self.layout():

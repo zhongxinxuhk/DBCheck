@@ -296,7 +296,11 @@ def native(args):
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     arch = "x86_64" if args.platform == "windows" else platform.machine()
     destination.mkdir(parents=True, exist_ok=True)
-    name = f"DBPulse-{args.platform}-{arch}-{version}-{stamp}"
+    name = (
+        "DBPulse-Windows-x86_64"
+        if args.platform == "windows"
+        else f"DBPulse-{args.platform}-{arch}-{version}-{stamp}"
+    )
     release = destination / name
     shutil.copytree(product, release)
     archive = shutil.make_archive(

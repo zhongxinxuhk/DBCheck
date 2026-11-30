@@ -101,22 +101,18 @@ def test_unpack_rejects_archive_path_escape(tmp_path):
 
 
 def assets(tmp_path, runtime=False):
-    records = []
-    for label in [*release.TARGETS, "Windows-Linux-Portable"]:
-        path = tmp_path / ("DBPulse-v1.0.1-" + label + ".zip")
-        with zipfile.ZipFile(path, "w") as package:
-            package.writestr("DBPulse/source.txt", "fixture")
-            if runtime:
-                package.writestr("DBPulse/data/private.txt", "private")
-        records.append(
-            {
-                "name": path.name,
-                "sha256": bundle.digest(path),
-                "bytes": path.stat().st_size,
-                "platforms": [],
-            }
-        )
-    manifest = {"version": "v1.0.1", "source_commit": "source", "assets": records}
+    path = tmp_path / release.CLIENT_ARCHIVE
+    with zipfile.ZipFile(path, "w") as package:
+        package.writestr(f"{release.CLIENT_ROOT}/source.txt", "fixture")
+        if runtime:
+            package.writestr(f"{release.CLIENT_ROOT}/data/private.txt", "private")
+    asset = {
+        "name": path.name,
+        "sha256": bundle.digest(path),
+        "bytes": path.stat().st_size,
+        "platforms": list(release.TARGETS),
+    }
+    manifest = {"version": "v1.0.1", "source_commit": "source", "assets": [asset]}
     (tmp_path / "release-manifest.json").write_text(json.dumps(manifest))
     return manifest
 
@@ -302,13 +298,17 @@ def test_extraction_normalizes_alias_paths_before_containment_checks(tmp_path):
         package.writestr("data/fixture.json", "{}")
     result = {"ok": True, "source_platform": "windows-x86_64"}
     aliased_bundle = alias / "extracted/DBPulse"
-    with patch.object(release, "unpack", return_value=aliased_bundle), patch.object(
-        release, "run_check", return_value=result
+    with (
+        patch.object(release, "unpack", return_value=aliased_bundle),
+        patch.object(release, "run_check", return_value=result),
+        patch("modules.desktop.offline_update.OfflineUpdate") as updater,
     ):
+        updater.return_value.apply.return_value = {"version": "v1.0.1"}
         release.transfer_verify(
             archive, fixture, "windows-x86_64", tmp_path / "verification.json"
         )
-    assert (physical / "extracted/DBPulse/data/fixture.json").is_file()
+    updater.return_value.prepare.assert_called_once_with(archive)
+
 
 
 @pytest.fixture
@@ -342,7 +342,7 @@ def test_notes_group_actual_iteration_and_exclude_previous_release(notes_reposit
     assert "### 其他更新\n\n- docs: 补充升级说明" in notes
     baseline = release.git_output(notes_repository, "rev-parse", "v1.0.1^{commit}")
     assert "/compare/" + baseline + "..." in notes
-    assert "DBPulse-v1.0.2-Windows-Linux-Portable.zip" in notes
+    assert release.CLIENT_ARCHIVE in notes
 
 
 def test_notes_use_exact_version_and_ignore_stale_unreleased(notes_repository):
@@ -437,26 +437,26 @@ def test_notes_failure_happens_before_remote_writes(tmp_path):
     client.upload.assert_not_called()
 
 
-def test_workflow_builds_and_verifies_only_windows_and_linux():
+def test_workflow_builds_and_verifies_only_windows_x86_64():
     import yaml
 
     workflow = yaml.safe_load((ROOT / '.github/workflows/portable-release.yml').read_text())
     for job_name in ('native', 'verify-transfer'):
         matrix = workflow['jobs'][job_name]['strategy']['matrix']['include']
         assert {item['platform'] for item in matrix} == set(release.TARGETS)
-        assert all(not item['runner'].startswith('macos') for item in matrix)
+        assert all(item['runner'].startswith('windows') for item in matrix)
     notes = release.release_notes('v1.0.2', 'HEAD', 'HEAD', root=ROOT)
-    assert 'macos-arm64.zip' not in notes
-    assert 'macOS' not in notes
+    assert f'/releases/latest/download/{release.CLIENT_ARCHIVE}' in notes
+    assert 'Linux-Portable.zip' not in notes
 
 
-def test_release_requires_exact_windows_linux_packages(tmp_path):
+def test_release_requires_single_stable_windows_package(tmp_path):
     manifest = assets(tmp_path)
-    assert len(manifest['assets']) == 4
+    assert [asset['name'] for asset in manifest['assets']] == [release.CLIENT_ARCHIVE]
     release.verify_assets(tmp_path, 'v1.0.1', 'source')
-    manifest['assets'][-1] = manifest['assets'][0]
+    manifest['assets'].append(dict(manifest['assets'][0], name='DBPulse-v1.0.1-linux-x86_64.zip'))
     (tmp_path / 'release-manifest.json').write_text(json.dumps(manifest))
-    with pytest.raises(ValueError, match='Windows x64, Linux x64, Linux ARM64'):
+    with pytest.raises(ValueError, match='exactly one Windows x86_64'):
         release.verify_assets(tmp_path, 'v1.0.1', 'source')
 
 
@@ -464,8 +464,7 @@ class ArtifactCleanupGitHub:
     def __init__(self):
         self.sha = 'a' * 40
         self.tag = 'v1.0.8'
-        names = {f'DBPulse-{self.tag}-{platform}.zip' for platform in (*release.TARGETS, 'Windows-Linux-Portable')}
-        names.update({'release-manifest.json', 'SHA256SUMS.txt'})
+        names = {release.CLIENT_ARCHIVE, 'release-manifest.json', 'SHA256SUMS.txt'}
         self.release = {'tag_name': self.tag, 'draft': False, 'prerelease': False,
                         'body': release.MARKER + '\n源提交为 `' + self.sha + '`。',
                         'assets': [{'name': name, 'state': 'uploaded', 'size': 100} for name in names]}

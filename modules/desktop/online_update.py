@@ -144,7 +144,14 @@ class GitHubUpdate:
             names.update(f"dbpulse-windows-x86_64-{tag}.zip" for tag in stems)
         uploaded = [asset for asset in assets if isinstance(asset, dict)
                     and isinstance(asset.get("name"), str) and asset.get("state") == "uploaded"]
-        matching = [asset for asset in uploaded if asset["name"].lower() in names]
+        stable = [asset for asset in uploaded if asset["name"].lower() == "dbpulse-windows-x86_64.zip"]
+        legacy = [asset for asset in uploaded if asset["name"].lower() in names]
+        if self.installer.mode == "standalone" and stable and not legacy:
+            raise OfflineUpdateError(
+                "最新正式包为 Windows 便携版。请停止原服务、备份原安装，"
+                "再使用新便携目录的 start.bat --portable-import \"原安装目录\"迁移数据"
+            )
+        matching = stable if stable and self.installer.mode == "portable" else legacy
         if len(matching) != 1:
             raise OfflineUpdateError(f"GitHub 发行版 {version} 没有唯一匹配的 {suffix} 正式更新包")
         package = matching[0]

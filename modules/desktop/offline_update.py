@@ -29,6 +29,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 import urllib.request
@@ -36,6 +37,7 @@ import uuid
 import zipfile
 from dataclasses import dataclass, field
 from datetime import datetime
+from itertools import chain
 from pathlib import Path, PurePosixPath
 
 FORMAT = "dbpulse-offline-update"
@@ -519,6 +521,7 @@ class OfflineUpdate:
             raise OfflineUpdateError("未找到所选的离线更新包")
         if source.suffix.lower() != ".zip":
             raise OfflineUpdateError("离线更新包必须是 ZIP 文件")
+        self._check_legacy_data()
         self.backups.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         stage = self.backups / (
@@ -570,6 +573,43 @@ class OfflineUpdate:
         except Exception:
             shutil.rmtree(stage, ignore_errors=True)
             raise
+
+    def _check_legacy_data(self):
+        internal_paths = {self.installation / "_internal", self.root / "_internal"}
+        for internal in internal_paths:
+            legacy_data = internal / "data"
+            if legacy_data.is_dir() and any(legacy_data.iterdir()):
+                raise OfflineUpdateError(
+                    f"检测到旧版程序目录仍有数据：{legacy_data}。"
+                    "请备份旧安装并将数据迁移到正式 data 目录后再更新。"
+                )
+            for name in (".db_key", "dbc_config.json"):
+                if (internal / name).is_file() and not (self.data_root / "data" / name).is_file():
+                    raise OfflineUpdateError(
+                        f"检测到尚未迁移的旧版运行文件：{internal / name}。"
+                        "请备份旧安装并完成数据迁移后再更新。"
+                    )
+
+    def _snapshot_runtime_data(self, backup):
+        data = self.data_root / "data"
+        snapshot = backup / "previous-data"
+        for directory in chain((data,), data.rglob("*")):
+            if directory.is_symlink() or getattr(directory, "is_junction", lambda: False)():
+                raise OfflineUpdateError("运行数据包含链接，无法完整备份：" + str(directory))
+        if data.exists():
+            if not data.is_dir():
+                raise OfflineUpdateError("运行数据路径不是目录：" + str(data))
+            # This runs only after stopping the service. Preserve the SQLite
+            # databases and their sidecar files together with all other data.
+            shutil.copytree(data, snapshot, symlinks=True)
+        return snapshot
+
+    def _restore_runtime_data(self, snapshot):
+        data = self.data_root / "data"
+        if data.exists():
+            data.rename(snapshot.parent / "failed-data")
+        if snapshot.exists():
+            snapshot.rename(data)
 
     def _prune_staging(self, keep: Path | None = None, older_than: int = 86400) -> None:
         try:
@@ -738,10 +778,13 @@ class OfflineUpdate:
         destination.parent.mkdir(parents=True, exist_ok=True)
         if destination.exists():
             raise OfflineUpdateError("安装目标已存在：" + str(destination))
-        if target.is_dir:
-            shutil.copytree(target.source, destination, symlinks=False)
-        else:
-            shutil.copy2(target.source, destination)
+        with tempfile.TemporaryDirectory(prefix=".dbpulse-install-", dir=destination.parent) as directory:
+            staged = Path(directory) / destination.name
+            if target.is_dir:
+                shutil.copytree(target.source, staged, symlinks=False)
+            else:
+                shutil.copy2(target.source, staged)
+            staged.rename(destination)
 
     @staticmethod
     def _manifest(root: Path) -> dict[str, tuple[int, str]]:
@@ -815,6 +858,17 @@ class OfflineUpdate:
         if snapshot["overrides"] is not None:
             (rules).mkdir(parents=True, exist_ok=True)
             shutil.copy2(snapshot["overrides"], rules / "overrides.yaml")
+
+    def _restore_custom_drivers(self, previous_root: Path) -> None:
+        # The release supplies the pinned driver set. Keep user-added driver files
+        # whose paths are not supplied by the new package.
+        old_drivers = previous_root / "drivers"
+        new_drivers = self.root / "drivers"
+        for original in old_drivers.rglob("*"):
+            destination = new_drivers / original.relative_to(old_drivers)
+            if original.is_file() and not destination.exists():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(original, destination)
 
     def _merge_marker(self, prepared: PreparedUpdate, previous: dict) -> None:
         marker_path = self.root / "dbpulse-portable.json"
@@ -945,6 +999,7 @@ class OfflineUpdate:
         launcher_new: Path | None = None
         stopped = False
         started = False
+        data_snapshot = None
         try:
             if was_running and stop is not None:
                 notify("正在停止后台服务…")
@@ -956,7 +1011,9 @@ class OfflineUpdate:
                     raise OfflineUpdateError("后台服务未能停止，已取消更新")
             transaction["state"] = "backing_up"
             _write_json(transaction_path, transaction)
-            notify("正在备份当前程序文件…")
+            self._check_legacy_data()
+            notify("正在备份运行数据和当前程序文件…")
+            data_snapshot = self._snapshot_runtime_data(prepared.backup)
             snapshot = self._snapshot_rules(prepared.backup)
             for target in plan:
                 current = self.root / target.relative
@@ -975,13 +1032,14 @@ class OfflineUpdate:
             self._validate_installed(plan, prepared, launcher_new)
             self._restore_rules(snapshot)
             if prepared.mode == "portable":
+                self._restore_custom_drivers(previous_root)
                 self._merge_marker(prepared, marker_before or {})
             transaction["state"] = "installed"
             _write_json(transaction_path, transaction)
             if was_running and start is not None:
                 notify("正在启动更新后的后台服务…")
-                start()
                 started = True
+                start()
                 if not self._wait_healthy(healthy, health_timeout, health_interval):
                     raise OfflineUpdateError("更新后的后台服务未能通过健康检查")
             transaction.update(
@@ -1011,15 +1069,23 @@ class OfflineUpdate:
             transaction["error"] = str(error)
             _write_json(transaction_path, transaction)
             notify("更新失败，正在回滚到更新前版本…")
+            failures = []
             if started and stop is not None:
                 try:
                     stop()
-                except Exception:
-                    pass
-                started = False
-            failures = self._rollback(
-                applied, moved, launcher_new, marker_path, marker_before
-            )
+                    if healthy is not None and not self._wait_healthy(
+                        lambda: not healthy(), 20.0, 0.5
+                    ):
+                        raise OfflineUpdateError("新版后台服务仍在运行")
+                except Exception as stop_error:
+                    failures.append(str(stop_error))
+            if not failures:
+                failures = self._rollback(applied, moved, launcher_new, marker_path, marker_before)
+                if started and data_snapshot is not None:
+                    try:
+                        self._restore_runtime_data(data_snapshot)
+                    except OSError as data_error:
+                        failures.append("运行数据恢复失败：" + str(data_error))
             if failures:
                 transaction["state"] = "recovery_required"
                 transaction["rollback_failures"] = failures
@@ -1100,21 +1166,21 @@ def _wait_health(url: str, expected: bool, timeout: float, interval: float = 1.0
         time.sleep(interval)
 
 
-def _stop_backend_from_metadata(data_root: Path, log: Path) -> None:
-    record = _read_json(data_root / "desktop_process.json")
+def _stop_backend_from_metadata(data_root: Path, log: Path) -> bool:
+    record = _read_json(data_root / "data" / "desktop_process.json")
     try:
         process_id = int(record.get("pid") or 0)
         started = float(record.get("started") or 0)
     except (TypeError, ValueError):
-        return
+        return False
     if not process_id:
-        return
-    try:
-        import psutil
+        return True
+    import psutil
 
+    try:
         process = psutil.Process(process_id)
         if abs(process.create_time() - started) > 0.01:
-            return
+            return True
         subprocess.run(
             ["taskkill", "/PID", str(process_id), "/T", "/F"],
             stdin=subprocess.DEVNULL,
@@ -1123,13 +1189,14 @@ def _stop_backend_from_metadata(data_root: Path, log: Path) -> None:
             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
             timeout=20,
         )
-        try:
-            process.wait(timeout=10)
-        except psutil.Error:
-            pass
+        process.wait(timeout=10)
         _helper_log(log, "stopped updated backend pid=" + str(process_id))
+        return True
+    except psutil.NoSuchProcess:
+        return True
     except Exception as error:
         _helper_log(log, "failed to stop updated backend: " + str(error))
+        return False
 
 
 def _start_launcher(launcher: Path) -> subprocess.Popen:
@@ -1191,7 +1258,6 @@ def run_update_helper(transaction_path, progress=None) -> dict:
     health_url = "http://127.0.0.1:5003/api/v1/health"
     if not _wait_health(health_url, False, 30.0, 0.5):
         _helper_log(log, "service is still healthy; update cancelled")
-        _start_launcher(launcher)
         raise OfflineUpdateError("后台服务仍在运行，已取消离线更新")
 
     updater = OfflineUpdate(installation, data_root=data_root)
@@ -1234,10 +1300,13 @@ def run_update_helper(transaction_path, progress=None) -> dict:
     moved: list[tuple[Path, Path]] = []
     applied: list[Path] = []
     launcher_process = None
+    data_snapshot = None
     try:
         transaction["state"] = "backing_up"
         _write_json(transaction_file, transaction)
-        notify("正在备份当前程序文件…")
+        updater._check_legacy_data()
+        notify("正在备份运行数据和当前程序文件…")
+        data_snapshot = updater._snapshot_runtime_data(backup)
         snapshot = updater._snapshot_rules(backup)
         for target in plan:
             current = updater.root / target.relative
@@ -1256,6 +1325,7 @@ def run_update_helper(transaction_path, progress=None) -> dict:
         updater._validate_installed(plan, prepared, None)
         updater._restore_rules(snapshot)
         if prepared.mode == "portable":
+            updater._restore_custom_drivers(previous_root)
             updater._merge_marker(prepared, marker_before or {})
         transaction["state"] = "installed"
         _write_json(transaction_file, transaction)
@@ -1282,16 +1352,25 @@ def run_update_helper(transaction_path, progress=None) -> dict:
         transaction["error"] = str(error)
         _write_json(transaction_file, transaction)
         notify("更新失败，正在回滚：" + str(error))
+        failures = []
         if launcher_process is not None and launcher_process.poll() is None:
             try:
                 launcher_process.kill()
                 launcher_process.wait(timeout=10)
             except (OSError, subprocess.TimeoutExpired):
-                pass
-        _stop_backend_from_metadata(data_root, log)
-        failures = updater._rollback(
-            applied, moved, None, marker_path, marker_before
-        )
+                failures.append("新版启动器未能停止")
+        if launcher_process is not None and (
+            not _stop_backend_from_metadata(data_root, log)
+            or not _wait_health(health_url, False, 30.0, 0.5)
+        ):
+            failures.append("新版后台服务未能停止")
+        if not failures:
+            failures = updater._rollback(applied, moved, None, marker_path, marker_before)
+            if launcher_process is not None and data_snapshot is not None:
+                try:
+                    updater._restore_runtime_data(data_snapshot)
+                except OSError as data_error:
+                    failures.append("运行数据恢复失败：" + str(data_error))
         if failures:
             transaction["state"] = "recovery_required"
             transaction["rollback_failures"] = failures
@@ -1350,10 +1429,11 @@ def _execute_helper(transaction, progress=None):
             else transaction.parent / "helper.log"
         )
         _helper_log(log, "helper failed: " + str(error))
-        state = str(data.get("state") or "")
+        state = str(_read_json(log.parent / "transaction.json").get("state") or "")
         launcher = Path(str(data.get("launcher") or ""))
         if (
             state in {"", "preparing"}
+            and not isinstance(error, OfflineUpdateRecoveryRequired)
             and launcher.is_file()
             and not _health_ok("http://127.0.0.1:5003/api/v1/health")
         ):

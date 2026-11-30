@@ -277,11 +277,11 @@ def stage_resources(destination, required_platforms=None):
     )
     for name in ("LICENSE", "NOTICE"):
         shutil.copy2(ROOT / name, destination / name)
-    shutil.copy2(ROOT / "build/portable/start.sh", destination / "start.sh")
-    shutil.copy2(ROOT / "build/portable/start.sh", destination / "start.command")
-    shutil.copy2(ROOT / "build/portable/start.bat", destination / "start.bat")
-    for name in ("start.sh", "start.command"):
-        (destination / name).chmod(0o755)
+    if any(platform.startswith("linux-") for platform in required_platforms):
+        shutil.copy2(ROOT / "build/portable/start.sh", destination / "start.sh")
+        (destination / "start.sh").chmod(0o755)
+    if "windows-x86_64" in required_platforms:
+        shutil.copy2(ROOT / "build/portable/start.bat", destination / "start.bat")
     (destination / "data").mkdir()
     version = json.loads(
         (ROOT / "modules/config/version.json").read_text(encoding="utf-8-sig")
@@ -298,23 +298,24 @@ def stage_resources(destination, required_platforms=None):
         "created": time.time(),
     }
     marker.write_text(json.dumps(metadata, ensure_ascii=False, indent=2))
-    readme = """DBPulse 多平台便携目录
+    if required_platforms == ["windows-x86_64"]:
+        readme = """DBPulse Windows x86_64 便携客户端
 
-Windows 双击 start.bat，Linux 执行 bash start.sh，macOS 双击 start.command。
-二进制、Python 依赖与 Java 运行时随包提供。Web 默认地址为 http://127.0.0.1:5003。
+首次安装：解压到独立目录，双击 start.bat，打开 http://127.0.0.1:5003。
+初始账号为 admin，默认密码为 admin123。
+已有便携版：从原启动器使用在线更新或选择本 ZIP 离线更新，保留原目录。
+更新停服后会备份程序和 data/。失败时恢复更新前状态，备份在 backups/offline_update/。
+若旧版在线更新无法识别不带版本号的 ZIP，首次请在停服后备份整个原目录，再使用离线更新。
+从旧独立安装版迁移时，停止旧服务，在尚未启动的新目录执行
+start.bat --portable-import "原安装目录"。保留旧安装直到账号和数据核验完成。
+"""
+    else:
+        readme = """DBPulse 便携目录
 
-所有平台读取同一个 data 目录及 data/.db_key，数据源、用户、集群、规则与配置可随整个目录迁移。
-切换系统前停止应用，再复制整个便携目录。加密密钥和 SQLite 数据库须一起保留。
-不要将 bin 或 runtime 子目录单独当作完整应用复制。
-
-从旧版迁入时，在尚未启动的新便携目录执行 start.bat --portable-import 原安装目录，
-或 bash start.sh --portable-import 原安装目录。迁移会复制 SQLite 快照及原加密密钥，保留原安装。
-目标 data 已有内容时会停止迁移。用户放在安装目录之外的证书、SSH 密钥及备份路径需一并迁入目录。
-本地证书与 SSH 文件可使用相对于便携根目录的路径。
-
-Linux 版本基于 glibc 2.28。二进制分别适用于清单列出的 CPU 架构。
-首次安装默认账号为 admin，默认密码为 admin123。
-
+Linux 执行 bash start.sh。含 Windows 组件时可双击 start.bat。
+应用、Python 依赖与 Java 运行时随包提供。Web 默认地址为 http://127.0.0.1:5003。
+各组件共用 data/ 与 data/.db_key。迁移前停止服务，复制整个便携目录。
+Linux 程序要求 glibc 2.28 或更高版本。首次安装默认账号为 admin，默认密码为 admin123。
 """
     (destination / "使用说明.txt").write_text(readme, encoding="utf-8-sig")
     return metadata

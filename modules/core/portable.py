@@ -168,12 +168,15 @@ def import_installation(source, target):
         or source.is_relative_to(target)
     ):
         raise ValueError("迁移源与目标目录必须相互独立")
-    candidates = [source / "data", source / "_internal/data"]
-    data = next(
-        (path for path in candidates if path.is_dir() and any(path.rglob("*.db"))), None
-    )
-    if data is None:
+    if any((source / "data/data").rglob("*.db")):
+        raise ValueError("原安装包含嵌套的 data/data 数据目录，请先确认有效数据目录")
+    candidates = (source / "data", source / "_internal/data")
+    populated = [path for path in candidates if path.is_dir() and any(path.rglob("*.db"))]
+    if not populated:
         raise ValueError("原安装目录没有可迁移的 SQLite 数据")
+    if len(populated) > 1:
+        raise ValueError("原安装多个数据目录都包含数据库，请先确认有效数据目录")
+    data = populated[0]
     destination = target / "data"
     if destination.exists() and any(destination.iterdir()):
         raise ValueError("目标数据目录已有内容，请选择尚未初始化的便携目录")
@@ -251,11 +254,14 @@ def import_installation(source, target):
                                 "UPDATE instances SET " + field + "=? WHERE id=?",
                                 (relative, iid),
                             )
-        if (
-            not (staging / "dbc_config.json").exists()
-            and (source / "dbc_config.json").is_file()
-        ):
-            shutil.copy2(source / "dbc_config.json", staging / "dbc_config.json")
+        if not (staging / "dbc_config.json").exists():
+            for config in (
+                source / "dbc_config.json",
+                source / "_internal/dbc_config.json",
+            ):
+                if config.is_file():
+                    shutil.copy2(config, staging / "dbc_config.json")
+                    break
         # Drivers and user-edited rule files are architecture-independent resources.
         driver_source = next(
             (
@@ -266,7 +272,11 @@ def import_installation(source, target):
             None,
         )
         if driver_source:
-            shutil.copytree(driver_source, target / "drivers", dirs_exist_ok=True)
+            for original in driver_source.rglob("*"):
+                destination_driver = target / "drivers" / original.relative_to(driver_source)
+                if original.is_file() and not destination_driver.exists():
+                    destination_driver.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(original, destination_driver)
         for resource in (
             "modules/pro/rules/custom",
             "modules/pro/rules/overrides.yaml",

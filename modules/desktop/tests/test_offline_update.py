@@ -116,6 +116,8 @@ def portable_installation(tmp_path, version="v1.0.6"):
             "bin/windows-x86_64/dbcheck.exe": dbcheck,
             "bin/windows-x86_64/DBPulse.exe": launcher,
             "bin/windows-x86_64/_internal/app.txt": "old portable app",
+            "drivers/custom/local.jar": b"custom JDBC",
+            "drivers/bundled.jar": b"old JDBC",
             "modules/pro/rules/custom/user.yaml": "user rule",
             "modules/pro/rules/overrides.yaml": "user override",
             "data/secret.txt": "keep this",
@@ -125,7 +127,7 @@ def portable_installation(tmp_path, version="v1.0.6"):
 
 
 def portable_package(tmp_path, version="v1.0.7"):
-    root_name = "DBPulse-Portable-" + version
+    root_name = "DBPulse-Windows-x86_64"
     dbcheck = pe_bytes("new-portable-dbcheck")
     launcher = pe_bytes("new-portable-launcher")
     marker = {
@@ -151,6 +153,7 @@ def portable_package(tmp_path, version="v1.0.7"):
         "bin/windows-x86_64/dbcheck.exe": dbcheck,
         "bin/windows-x86_64/DBPulse.exe": launcher,
         "bin/windows-x86_64/_internal/app.txt": "new portable app",
+        "drivers/bundled.jar": b"new JDBC",
         "runtime/windows-x86_64/jre/bin/java.exe": b"new java",
         "modules/pro/rules/default.yaml": "new rule",
         "web_templates/index.html": "new template",
@@ -203,7 +206,7 @@ def test_runtime_state_file_is_rejected(tmp_path):
 def test_portable_package_without_java_runtime_is_rejected(tmp_path):
     updater = OfflineUpdate(portable_installation(tmp_path))
     archive = portable_package(tmp_path)
-    prefix = "DBPulse-Portable-v1.0.7/"
+    prefix = "DBPulse-Windows-x86_64/"
     with zipfile.ZipFile(archive) as package:
         content = {
             name: package.read(name)
@@ -332,6 +335,15 @@ def test_standalone_update_preserves_data_and_user_rules(tmp_path):
     assert not prepared.stage.exists()
 
 
+def test_update_refuses_legacy_credentials_outside_data(tmp_path):
+    installation = standalone_installation(tmp_path)
+    legacy_key = installation / "_internal/.db_key"
+    legacy_key.write_bytes(b"legacy key")
+    with pytest.raises(OfflineUpdateError, match="尚未迁移"):
+        OfflineUpdate(installation).prepare(standalone_package(tmp_path))
+    assert legacy_key.read_bytes() == b"legacy key"
+
+
 def test_portable_update_preserves_shared_user_rules_and_marker(tmp_path):
     installation = portable_installation(tmp_path)
     updater = OfflineUpdate(installation)
@@ -345,6 +357,8 @@ def test_portable_update_preserves_shared_user_rules_and_marker(tmp_path):
         installation / "runtime/windows-x86_64/jre/bin/java.exe"
     ).read_bytes() == b"new java"
     assert (installation / "web_templates/index.html").read_text() == "new template"
+    assert (installation / "drivers/custom/local.jar").read_bytes() == b"custom JDBC"
+    assert (installation / "drivers/bundled.jar").read_bytes() == b"new JDBC"
     assert (installation / "data/secret.txt").read_text() == "keep this"
     assert (
         installation / "modules/pro/rules/custom/user.yaml"
@@ -361,17 +375,32 @@ def test_failed_health_check_rolls_back_everything(tmp_path):
     installation = standalone_installation(tmp_path)
     updater = OfflineUpdate(installation)
     prepared = updater.prepare(standalone_package(tmp_path))
+    data = installation / "data"
+    (data / ".db_key").write_bytes(b"old encryption key")
+    (data / "dbcheck.db-wal").write_bytes(b"old WAL")
+
+    def start_backend():
+        if start.call_count == 1:
+            (data / ".db_key").write_bytes(b"updated encryption key")
+            (data / "dbcheck.db-wal").unlink()
+            (data / "migration.json").write_text("{}")
+
+    start = Mock(side_effect=start_backend)
     with pytest.raises(OfflineUpdateError, match="已回滚"):
         updater.apply(
             prepared,
             was_running=True,
             stop=Mock(),
-            start=Mock(),
+            start=start,
             healthy=lambda: False,
             health_timeout=0.05,
             health_interval=0.01,
         )
 
+    assert (data / ".db_key").read_bytes() == b"old encryption key"
+    assert (data / "dbcheck.db-wal").read_bytes() == b"old WAL"
+    assert not (data / "migration.json").exists()
+    assert (prepared.backup / "failed-data/migration.json").is_file()
     assert (installation / "dbcheck.exe").read_bytes() == pe_bytes("old-dbcheck")
     assert (installation / "DBPulse.exe").read_bytes() == pe_bytes("old-launcher")
     assert (installation / "_internal/app.txt").read_text() == "old app"
@@ -467,7 +496,7 @@ def test_helper_requires_transaction_argument():
     assert helper_main(["dbcheck.exe", "--offline-update-helper"]) == 2
 
 
-@pytest.mark.parametrize("layout", ["standalone", "windows-only", "shared"])
+@pytest.mark.parametrize("layout", ["standalone", "windows-only", "shared", "shared-stable"])
 def test_github_update_downloads_compatible_release_and_stages_existing_installer(
     tmp_path, monkeypatch, layout
 ):
@@ -477,14 +506,16 @@ def test_github_update_downloads_compatible_release_and_stages_existing_installe
     portable = layout != "standalone"
     root = portable_installation(tmp_path) if portable else standalone_installation(tmp_path)
     archive = portable_package(tmp_path) if portable else standalone_package(tmp_path)
-    if layout == "shared":
+    if layout.startswith("shared"):
         marker_path = root / "dbpulse-portable.json"
         marker = json.loads(marker_path.read_text())
         marker["required_platforms"] += ["linux-x86_64", "linux-arm64"]
         marker_path.write_text(json.dumps(marker))
     content = archive.read_bytes()
-    name = ("DBPulse-v1.0.7-Windows-Linux-Portable.zip" if layout == "shared"
-            else "DBPulse-v1.0.7-windows-x86_64.zip")
+    name = {
+        "shared-stable": "DBPulse-Windows-x86_64.zip",
+        "shared": "DBPulse-v1.0.7-Windows-Linux-Portable.zip",
+    }.get(layout, "DBPulse-v1.0.7-windows-x86_64.zip")
     assets = [
         {"id": 1, "name": "DBPulse-v1.0.7-linux-x86_64.zip", "state": "uploaded"},
         {"id": 2, "name": name, "state": "uploaded",
