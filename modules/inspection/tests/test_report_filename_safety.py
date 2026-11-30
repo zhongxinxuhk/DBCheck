@@ -4,6 +4,8 @@
 """报告文件名安全化与报告失败原因回传的回归测试。"""
 
 
+import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -67,6 +69,39 @@ class ReportFailureDetailTest(unittest.TestCase):
         engine.generate_report('/tmp/dbcheck-nope.docx')
         # 渲染失败会被记录为当前失败原因，而不是沿用上一轮的旧文本。
         self.assertNotEqual(engine.last_report_error, 'old failure')
+
+    def test_fallback_render_keeps_real_exception(self):
+        engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')
+        engine.db_type = 'mysql'
+        engine.context = {}
+        with tempfile.TemporaryDirectory() as temp, \
+             patch('modules.inspection.report_insights.build_rule_index',
+                   return_value=({}, {})), \
+             patch('docx.Document', side_effect=RuntimeError('fixture render failure')):
+            result = engine._fallback_render(os.path.join(temp, 'report.docx'))
+        self.assertFalse(result)
+        self.assertIn('动态渲染失败', engine.last_report_error)
+        self.assertIn('fixture render failure', engine.last_report_error)
+
+    def test_generate_report_surfaces_inner_render_failure(self):
+        engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')
+        engine.db_type = 'mysql'
+        engine.context = {}
+        engine._load_word_template = lambda name: 'fixture-template'
+
+        def fail_render(output, name):
+            engine.last_report_error = '动态渲染失败 ValueError: fixture cell'
+            return False
+
+        engine._render_context = fail_render
+        with tempfile.TemporaryDirectory() as temp:
+            result = engine.generate_report(os.path.join(temp, 'missing.docx'))
+        self.assertIsNone(result)
+        self.assertIn('报告文件未生成', engine.last_report_error)
+        self.assertIn('动态渲染失败 ValueError: fixture cell', engine.last_report_error)
+        # 外壳与内部原因只拼接一次，重试/二次包装时不得重复堆叠。
+        self.assertEqual(
+            engine.last_report_error.count('动态渲染失败 ValueError: fixture cell'), 1)
 
 
 if __name__ == '__main__':
