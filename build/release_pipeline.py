@@ -360,18 +360,21 @@ def transfer_seed(archive, output):
         print(json.dumps(result))
 
 
-def transfer_verify(archive, fixture, platform, output):
+def transfer_verify(archive, fixture, platform, output, *, baseline_archive=None):
+    if platform not in TARGETS:
+        raise ValueError("Only the Windows client can be verified in place")
     with tempfile.TemporaryDirectory(prefix="DBPulse CI verify ") as temporary:
-        bundle = unpack(archive, Path(temporary) / "extracted")
-        with zipfile.ZipFile(fixture) as package:
-            for info in package.infolist():
-                if not info.filename.startswith("data/") or not (
-                    bundle / info.filename
-                ).resolve().is_relative_to((bundle / "data").resolve()):
-                    raise ValueError("Invalid transfer fixture path")
-            package.extractall(bundle)
-        if platform not in TARGETS:
-            raise ValueError("Only the Windows client can be verified in place")
+        bundle = unpack(baseline_archive or archive, Path(temporary) / "extracted")
+        if baseline_archive is not None:
+            run_check(bundle, platform, ["--portable-transfer-seed"])
+        else:
+            with zipfile.ZipFile(fixture) as package:
+                for info in package.infolist():
+                    if not info.filename.startswith("data/") or not (
+                        bundle / info.filename
+                    ).resolve().is_relative_to((bundle / "data").resolve()):
+                        raise ValueError("Invalid transfer fixture path")
+                package.extractall(bundle)
         previous = run_check(bundle, platform, ["--portable-transfer-check"])
         if previous.get("ok") is not True or previous.get("source_platform") != "windows-x86_64":
             raise ValueError("Transfer state was not created by the Windows binary")
@@ -390,13 +393,21 @@ def transfer_verify(archive, fixture, platform, output):
                 path.write_bytes(content)
             retained[path] = path.read_bytes()
         updater = OfflineUpdate(bundle / "bin" / platform)
-        update = updater.apply(updater.prepare(archive))
+        prepared = updater.prepare(archive)
+        if baseline_archive is not None and (
+            not prepared.current_version
+            or prepared.current_version.removeprefix("v") == prepared.version.removeprefix("v")
+        ):
+            prepared.cleanup()
+            raise ValueError("The baseline ZIP must be an older identifiable release")
+        update = updater.apply(prepared)
         result = run_check(bundle, platform, ["--portable-transfer-check"])
         if result.get("ok") is not True or result.get("source_platform") != "windows-x86_64":
             raise ValueError("Windows state was not preserved by the update")
         if any(not path.is_file() or path.read_bytes() != content for path, content in retained.items()):
             raise ValueError("Configuration, schedules or reports changed during the update")
         result = dict(result, in_place_update_verified=True, runtime_files_preserved=True)
+        result["previous_version"] = update.get("from_version")
         result["installed_version"] = update["version"]
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(result, indent=2))
@@ -864,7 +875,9 @@ def main():
     seed.add_argument("--output", type=Path, required=True)
     verify = commands.add_parser("transfer-verify")
     verify.add_argument("--archive", type=Path, required=True)
-    verify.add_argument("--fixture", type=Path, required=True)
+    fixture_input = verify.add_mutually_exclusive_group(required=True)
+    fixture_input.add_argument("--fixture", type=Path)
+    fixture_input.add_argument("--baseline-archive", type=Path, help="Seed and upgrade an older Windows release ZIP")
     verify.add_argument("--platform", choices=TARGETS, required=True)
     verify.add_argument("--output", type=Path, required=True)
     release = commands.add_parser("publish")
@@ -898,7 +911,10 @@ def main():
     elif args.command == "transfer-seed":
         transfer_seed(args.archive, args.output)
     elif args.command == "transfer-verify":
-        transfer_verify(args.archive, args.fixture, args.platform, args.output)
+        transfer_verify(
+            args.archive, args.fixture, args.platform, args.output,
+            baseline_archive=args.baseline_archive,
+        )
     else:
         publish(args.directory, args.version, args.sha)
 

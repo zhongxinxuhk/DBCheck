@@ -311,6 +311,33 @@ def test_extraction_normalizes_alias_paths_before_containment_checks(tmp_path):
 
 
 
+def test_transfer_verify_seeds_old_frozen_binary_then_applies_new_zip(tmp_path):
+    baseline = tmp_path / "DBPulse-v1.0.17-windows-x86_64.zip"
+    candidate = tmp_path / release.CLIENT_ARCHIVE
+    root = tmp_path / "old"
+    result = tmp_path / "verification.json"
+    root.mkdir()
+    passed = {"ok": True, "source_platform": "windows-x86_64"}
+    with (
+        patch.object(release, "unpack", return_value=root) as unpack,
+        patch.object(release, "run_check", return_value=passed) as run_frozen,
+        patch("modules.desktop.offline_update.OfflineUpdate") as updater,
+    ):
+        updater.return_value.prepare.return_value.current_version = "v1.0.17"
+        updater.return_value.prepare.return_value.version = "v1.0.22"
+        updater.return_value.apply.return_value = {"from_version": "v1.0.17", "version": "v1.0.22"}
+        release.transfer_verify(candidate, None, "windows-x86_64", result, baseline_archive=baseline)
+    assert unpack.call_args.args[0] == baseline
+    updater.return_value.prepare.assert_called_once_with(candidate)
+    assert [call.args[2] for call in run_frozen.call_args_list] == [
+        ["--portable-transfer-seed"], ["--portable-transfer-check"], ["--portable-transfer-check"],
+    ]
+    verified = json.loads(result.read_text())
+    assert verified["previous_version"] == "v1.0.17"
+    assert verified["installed_version"] == "v1.0.22"
+    assert verified["runtime_files_preserved"] is True
+
+
 @pytest.fixture
 def notes_repository(tmp_path):
     def git(*arguments):
