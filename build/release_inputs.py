@@ -16,6 +16,7 @@ SKIP_DIRECTORIES = {
     ".pytest_cache",
     "node_modules",
     "tests",
+    "frontend-react",  # React 工作台迁移期间只用于开发联调
     "license-console",  # 独立授权控制台，绝不随产品包分发
 }
 
@@ -36,7 +37,7 @@ def release_datas(project, directories, *, portable=False):
     project = Path(project)
     files = []
     for directory in directories:
-        if directory.startswith("data/"):
+        if directory.startswith("data/") or SKIP_DIRECTORIES.intersection(Path(directory).parts):
             continue
         folder = project / directory
         if not folder.is_dir():

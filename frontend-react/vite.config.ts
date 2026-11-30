@@ -3,28 +3,9 @@
 
 import { resolve } from 'node:path';
 import react from '@vitejs/plugin-react';
-import { defineConfig, searchForWorkspaceRoot, type Plugin } from 'vite';
+import { defineConfig, searchForWorkspaceRoot } from 'vite';
 
-function workspaceEntry(): Plugin {
-  return {
-    name: 'dbpulse-workspace-entry',
-    configureServer(server) {
-      server.middlewares.use((request, response, next) => {
-        const url = new URL(request.url ?? '/', 'http://localhost');
-        if (!['GET', 'HEAD'].includes(request.method ?? '') || url.pathname !== '/') {
-          next();
-          return;
-        }
-        // The old Flask login returns to /?token=... to establish its session.
-        const target = url.searchParams.has('token') ? '/legacy/' : '/app/';
-        response.writeHead(302, { Location: target + url.search, 'Cache-Control': 'no-store' });
-        response.end();
-      });
-    },
-  };
-}
-
-export default defineConfig(({ command }) => {
+export default defineConfig(() => {
   const backend = {
     target: process.env.DBCHECK_DEV_BACKEND ?? 'http://127.0.0.1:5003',
     // Flask checks the browser's Origin against the original Host on login.
@@ -32,8 +13,23 @@ export default defineConfig(({ command }) => {
   };
 
   return {
-    plugins: [react(), workspaceEntry()],
-    base: command === 'build' ? '/app/' : '/',
+    plugins: [
+      react(),
+      {
+        name: 'dbpulse-app-trailing-slash',
+        configureServer(server) {
+          server.middlewares.use((request, response, next) => {
+            const url = new URL(request.url ?? '/', 'http://localhost');
+            if (url.pathname !== '/app' || !['GET', 'HEAD'].includes(request.method ?? '')) {
+              return next();
+            }
+            response.writeHead(308, { Location: '/app/' + url.search });
+            response.end();
+          });
+        },
+      },
+    ],
+    base: '/app/',
     build: {
       license: { fileName: 'THIRD-PARTY-LICENSES.md' },
     },
@@ -47,11 +43,10 @@ export default defineConfig(({ command }) => {
         ],
       },
       proxy: {
-        '^/legacy/(?:[?].*)?$': { ...backend, rewrite: (path) => path.replace(/^\/legacy/, '') },
-        '^/(?:api|um|operations|static|icons|plugin-logo|reports|cluster-inspections|share)/': backend,
-        '^/(?:services|clusters|monitor-screen)(?:[?].*)?$': backend,
-        '^/(?:favicon[^/]*|apple-touch-icon[.]png|db(?:check|pulse)_logo[^/]*[.]png|version[.]json)(?:[?].*)?$': backend,
         '/socket.io/': { ...backend, ws: true },
+        '^/legacy/?(?:[?].*)?$': { ...backend, rewrite: (path) => path.replace(/^\/legacy\/?/, '/') },
+        // Flask owns the embedded UI and all other HTTP routes, including login redirects.
+        '^/(?!app(?:[/?]|$))': backend,
       },
     },
   };

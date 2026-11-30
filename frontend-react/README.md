@@ -1,6 +1,6 @@
 # DBCheck 前端迁移计划
 
-将 Flask/Jinja2 管理界面分批迁移到 React。第一批交付独立的登录后工作台和只读运维台账，由静态服务器独立部署，通过 API 使用 Flask 会话和业务能力。页面交互按 Ant Design Pro 的组件模式实现，菜单、字段和操作按 DBCheck 的业务定义组织。
+将 Flask/Jinja2 管理界面分批迁移到 React。当前版本继续以 Flask/Jinja2 内嵌工作台为正式入口。React 工作台在独立开发环境联调，通过同源代理复用 Flask 会话与业务接口。页面交互按 Ant Design Pro 的组件模式实现，菜单、字段和操作按 DBCheck 的业务定义组织。
 
 ## 技术栈与目录
 
@@ -22,7 +22,7 @@ Ant Design Pro 官方预览用于参考页面布局、筛选表格、表单和�
 | `src/features/` | 按台账、巡检、监控等业务组织页面、状态和数据适配 |
 | `src/api/` | 同源请求、错误处理和后端接口类型 |
 | `src/components/` | 多个业务模块复用的组件 |
-| `dist/` | 供独立静态服务器部署的生产产物 |
+| `dist/` | 供独立联调站点使用的静态产物 |
 
 导航与页面容器用 `ProLayout` 和 `PageContainer`，列表用 `ProTable`，表单用 `ProForm`、`ModalForm` 或 `StepsForm`，详情用 `ProDescriptions`，卡片用 `ProCard`。按钮、反馈、对话框、空态与状态展示统一用 `antd`，主题通过 `ConfigProvider` 配置。巡检趋势使用 Ant Design Charts，监控图表分批迁移。SQL 编辑器和终端由 Ant Design 组件承载，CodeMirror 和 xterm.js 继续提供编辑与终端协议能力。自研页面和自研模块生成的报告界面遵循仓库最新署名规则。
 
@@ -63,14 +63,14 @@ npm ci
 npm run dev
 ```
 
-浏览器打开 `http://127.0.0.1:5173/`，默认进入 React 工作台 `/app/`。登录页和工作台随构建提供 DBPulse 品牌资源。也可以直接打开 `/app/operations/inventory`，登录成功后返回台账。旧工作台入口为 `/legacy/`，旧首页书签 `/#home` 进入 React，其余旧版页面书签仍转到对应的旧页面。Vite 默认把 API 和旧入口代理到 `http://127.0.0.1:5003`，可通过 `DBCHECK_DEV_BACKEND` 指定其他 Flask 地址。
+浏览器打开 `http://127.0.0.1:5173/app/` 进入 React 工作台。通过同一开发地址访问 `/` 或 `/#wizard` 仍进入 Flask 内嵌工作台，可以共用登录会话。深链接如 `/app/operations/inventory` 支持刷新和登录后返回。Vite 将 `/app/` 以外的页面、API、静态资源和 Socket.IO 连接代理到 `http://127.0.0.1:5003`。后端使用其他地址时，在启动 Vite 前设置 `DBCHECK_DEV_BACKEND`。
 
-## 独立部署
+## 独立联调站点
 
-在前端目录执行 `npm ci` 和 `npm run build`。部署完整的 `dist/`，包括静态资源和第三方许可清单。后端按现有方式启动。生产服务器无需 Node.js，前端资源由本地静态服务器提供。
+在前端目录执行 `npm ci` 和 `npm run build`。部署完整的 `dist/`，包括静态资源和第三方许可清单。后端按现有方式启动。静态联调服务器无需 Node.js，前端资源由本地静态服务器提供。
 
 将 [Nginx 前端配置](../docs/nginx/dbcheck-react.conf)加入现有 DBCheck 的 `server` 块。示例从 `/srv/dbcheck-frontend/app/` 提供 React 页面和资源，`/api/` 与旧版页面仍走原有 Flask 代理。对外使用 HTTPS 时，在后端进程设置 `DBCHECK_TRUST_PROXY_PROTO=1`，由可信网关覆盖 `X-Forwarded-Proto`，并让 Flask 只接受来自该网关的连接。转发给 Flask 时用 `proxy_set_header Host $http_host;` 保留浏览器的原始主机名与端口。这样 Flask 的登录来源校验使用浏览器实际访问的协议。
 
 浏览器通过同一个站点访问静态页面和 API，沿用 Flask 会话 Cookie。会话状态接口提供退出登录所需的 CSRF 值。角色与租户数据范围继续由 Flask 校验。当前试点仅查询台账，浏览器请求显式关闭凭据字段，也只把台账展示字段映射到界面。
 
-独立部署验收包括登录、退出、会话过期、台账筛选、深链接刷新和旧入口访问。正式便携发行包采用单独的集成阶段，仍需按仓库规则完成各目标平台冻结程序、断网启动和 Windows 数据迁移验证。
+独立联调验收包括登录、退出、会话过期、台账筛选、深链接刷新和内嵌入口访问。正式便携包、原生安装包与产品 Docker 镜像继续使用内嵌模板及其静态资源。React 源码、依赖和构建产物均排除在这些产品包之外。React 构建仅用于独立联调与前端 CI。

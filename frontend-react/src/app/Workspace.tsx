@@ -9,7 +9,7 @@ import { Link, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
 
 import wordmark from '../../../assets/web/dbpulse_logo_horizontal_light.png';
 import partnerLogo from '../../../assets/web/workspace-partner-logo.png';
-import { ApiError, requestJson } from '../api/client';
+import { ApiError, clearEmbeddedLogin, requestJson } from '../api/client';
 import { RequestError } from './RequestError';
 import { legacyWorkspaceUrl, workspaceRoutes } from './routes';
 
@@ -78,9 +78,11 @@ export default function Workspace() {
         headers: { 'X-CSRF-Token': csrfToken },
       });
       if (code !== 0) throw new ApiError(code, '退出失败。');
+      clearEmbeddedLogin();
       navigate('/login', { replace: true });
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 401) {
+        clearEmbeddedLogin();
         navigate('/login', { replace: true });
       } else {
         void message.error('退出失败，请稍后重试。');

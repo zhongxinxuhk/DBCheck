@@ -7,7 +7,7 @@ import { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 
 import wordmark from '../../../assets/web/dbpulse_logo_horizontal_light.png';
-import { ApiError, requestJson } from '../api/client';
+import { ApiError, clearEmbeddedLogin, requestJson } from '../api/client';
 import { workspaceRoutes } from './routes';
 
 interface Credentials {
@@ -29,6 +29,7 @@ export default function Login() {
         body: JSON.stringify(values),
       });
       if (code !== 0) throw new ApiError(code, '登录失败。');
+      clearEmbeddedLogin();
       const destination = Object.values(workspaceRoutes).find((path) => path === params.get('next'));
       navigate(destination ?? workspaceRoutes.home, { replace: true });
     } catch (failure) {
