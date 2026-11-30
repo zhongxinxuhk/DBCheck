@@ -947,6 +947,23 @@ class BaseInspectionEngine:
             if adapted:
                 sql_dict[key] = adapted
 
+    def connect_for_inspection(self):
+        from modules.inspection.sql_safety import connect_inspector
+
+        return connect_inspector(self)
+
+    def _discard_failed_connection(self):
+        from modules.inspection.sql_safety import close_inspection_sessions
+
+        close_inspection_sessions(self)
+        self.conn = self.cursor = None
+
+    def _can_retry_with_native_driver(self, error):
+        from modules.inspection.sql_safety import is_session_limit_error
+
+        self._discard_failed_connection()
+        return not is_session_limit_error(error)
+
     def collect_data(self, sql_templates=''):
         """采集数据 - 通用逻辑！"""
         print("\n" + self._t(f'{self.db_type}_start_ing', default='dm8_start_ing'))
@@ -954,7 +971,7 @@ class BaseInspectionEngine:
         current_step = 0
         
         # 1. 连接数据库
-        ok, version = self.connect()
+        ok, version = self.connect_for_inspection()
         if not ok:
             return False, version
         # 统一保存版本号到 context（供报告 + AI 诊断使用）

@@ -2281,32 +2281,37 @@ def _conn_test_with_timeout(db_type, data, flavor, timeout=None):
     done = threading.Event()
 
     def _runner():
-        _tnl = None
         try:
             from modules.db_types.connection_profile import connection_profile
+            from modules.inspection.sql_safety import inspection_lease, record_session_limit
             from modules.ssh import prepare_db_endpoint, DatabaseTunnelError
 
             profile = connection_profile(data, db_type)
             effective_type = inspection_type(profile)
-            _data, _tnl = prepare_db_endpoint(profile)
-            r = _dispatch_conn_test(effective_type, _data, flavor)
-            if r is None:
-                r = {'ok': False, 'error': f'不支持的数据库类型: {db_type}'}
-            if _tnl is not None and isinstance(r, dict):
-                r = dict(r)
-                r['via_ssh_tunnel'] = True
-                r['ssh_tunnel_target'] = '%s:%s' % (profile['ssh_host'], profile.get('ssh_port', 22))
-            result['value'] = r
+            with inspection_lease(profile, effective_type, wait=0):
+                options, tunnel = prepare_db_endpoint(profile)
+                try:
+                    response = _dispatch_conn_test(effective_type, options, flavor)
+                    if response is None:
+                        response = {'ok': False, 'error': f'不支持的数据库类型: {db_type}'}
+                    if not response.get('ok', response.get('success', False)):
+                        record_session_limit(profile, effective_type,
+                                             response.get('error') or response.get('message'))
+                    if tunnel is not None:
+                        response = dict(response, via_ssh_tunnel=True,
+                                        ssh_tunnel_target='%s:%s' % (profile['ssh_host'], profile.get('ssh_port', 22)))
+                    result['value'] = response
+                finally:
+                    if tunnel is not None:
+                        try:
+                            tunnel.close()
+                        except Exception:
+                            pass
         except DatabaseTunnelError as error:
             result['value'] = {'ok': False, 'error': str(error), 'ssh_tunnel_failed': True}
-        except Exception as e:  # noqa: BLE001 - 连接测试异常需转成前端可读错误
-            result['value'] = {'ok': False, 'error': str(e)}
+        except Exception as error:
+            result['value'] = {'ok': False, 'error': str(error)}
         finally:
-            if _tnl is not None:
-                try:
-                    _tnl.close()
-                except Exception:
-                    pass
             done.set()
 
     t = threading.Thread(target=_runner, daemon=True)

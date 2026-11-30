@@ -130,8 +130,13 @@ def connect_secure(instance, asset):
                       ';UID=' + quote(instance['user']) + ';PWD=' + quote(instance['password']) +
                       ';DATABASE=' + quote(instance.get('database') or 'master') +
                       ';Encrypt=yes;TrustServerCertificate=no;Connection Timeout=5;APP=DBPulse;')
-        conn = pyodbc.connect(connection,timeout=5,autocommit=False)
-        conn.timeout = 15
+        pyodbc.pooling = False
+        conn = pyodbc.connect(connection, timeout=5, autocommit=False)
+        try:
+            conn.timeout = 15
+        except BaseException:
+            conn.close()
+            raise
         return conn
     if family == 'dm':
         import dmPython
@@ -292,6 +297,10 @@ def _collect(instance, asset, factory):
             except Exception:
                 results['index_usage'] = {'status':'error','reason':'索引分析未完成'}
     except Exception as error:
+        if factory is None:
+            from modules.inspection.sql_safety import record_session_limit
+
+            record_session_limit(instance, family, error)
         return {'connection':{'status':'blocked','reason':_safe_error(error,instance)}}
     finally:
         if conn is not None:

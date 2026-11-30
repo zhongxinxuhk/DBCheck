@@ -3205,7 +3205,15 @@ def print_banner():
 
 def single_inspection(args):
     """单机巡检主流程"""
+    from contextlib import ExitStack
+
+    with ExitStack() as resources:
+        return _single_inspection(args, resources)
+
+
+def _single_inspection(args, resources):
     import paramiko
+    from modules.inspection.sql_safety import record_current_session_limit
 
     # 返回值：供 Web UI 调用 run_full_analysis 使用
     context = {}
@@ -3287,8 +3295,12 @@ def single_inspection(args):
             ssh_user=args.ssh_user, ssh_password=args.ssh_pass,
             ssh_key=args.ssh_key if hasattr(args, 'ssh_key') else None
         )
+        if ssh_tunnel is not None:
+            resources.callback(ssh_tunnel.close)
+        resources.callback(conn.close)
         print(f"  ✅ {_t('oracle_log_connect_ok')} (mode: {'SYSDBA' if args.sysdba else 'NORMAL'})")
     except Exception as e:
+        record_current_session_limit(e)
         print(f"  ❌ {_t('oracle_log_connect_fail')}: {e}")
         return
 
@@ -3304,6 +3316,7 @@ def single_inspection(args):
     if args.ssh_host:
         try:
             ssh_client = paramiko.SSHClient()
+            resources.callback(ssh_client.close)
             ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             ssh_client.connect(
                 args.ssh_host, port=args.ssh_port or 22,
@@ -3538,9 +3551,7 @@ def single_inspection(args):
         print(f"  ⚠  索引健康分析失败: {e}")
 
     check_results['_collection_warnings'] = list(getattr(conn,'warnings',[]))
-    conn.close()
-    if ssh_tunnel:
-        ssh_tunnel.close()  # 关闭数据库连接
+    resources.close()
 
     # ── 从 check_results 提取 db_info（报告生成 + 历史记录共用）───
     _db_info = {}
@@ -3701,8 +3712,6 @@ def single_inspection(args):
 
     if _web_ui_mode:
         elapsed = time.time() - t0
-        if ssh_client:
-            ssh_client.close()
         return context
 
     # ── CLI 模式：生成报告 + 保存历史（保持独立运行能力）───
@@ -3752,9 +3761,6 @@ def single_inspection(args):
         print(f"  ⚠ {_t('oracle_log_history_fail')}: {e}")
 
     elapsed = time.time() - t0
-
-    if ssh_client:
-        ssh_client.close()
 
     return context
 

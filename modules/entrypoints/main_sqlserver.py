@@ -10,7 +10,7 @@ SQL Server 数据库巡检模块 - 基于 BaseInspectionEngine 重构版本
 使用方式：
     from modules.entrypoints.main_sqlserver import SQLServerInspector
     inspector = SQLServerInspector(host, port, user, password, database, ssh_info)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if ok:
         inspector.collect_data()
         inspector.generate_report(output_file, inspector_name)
@@ -115,7 +115,7 @@ def getData(ip, port, user, password, database=None, ssh_info=None, label=None, 
     新代码应该直接使用 SQLServerInspector 类。
     """
     inspector = SQLServerInspector(ip, port, user, password, database, ssh_info, template_id)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
     # 为了兼容旧代码，返回一个对象，其中包含 conn_db2 属性
@@ -147,7 +147,7 @@ def main():
     database = input(u"数据库名 [master]: ") or "master"
 
     inspector = SQLServerInspector(host, port, user, password, database)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         print(u"连接失败: {}".format(ver)); return
     print(u"连接成功: {}".format(ver))

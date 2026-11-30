@@ -16,6 +16,11 @@ Redis 单机巡检插件 v1.0
   - 风险分析复用 pro/rule_engine（pro/rules/builtin/redis.yaml）
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 import os
 import sys
 import json
@@ -80,6 +85,7 @@ class RedisInspector(RedisCommonMixin, BaseInspectionEngine):
                 port=int(self.port) or 6379,
                 password=self.password or None,
                 socket_timeout=10,
+                max_connections=1,
                 socket_connect_timeout=10,
                 decode_responses=True,
                 encoding_errors='replace',  # 容忍老版本 INFO 响应里的非 UTF-8 字节（如 Windows 版 3.0.x）
@@ -123,6 +129,11 @@ class RedisInspector(RedisCommonMixin, BaseInspectionEngine):
             return False, version
         except Exception as e:
             return False, str(e)
+        finally:
+            from modules.inspection.sql_safety import close_inspection_sessions
+
+            close_inspection_sessions(self)
+            self.client = None
 
     # ════════════════════════════════════════════════
     # 模板 / 章节（兜底：真正报告走 inspection.db 模板）

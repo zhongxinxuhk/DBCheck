@@ -9,6 +9,11 @@
 从而保证诊断结论与所选数据源的真实状态严格相关。
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 from __future__ import annotations
 
 import json
@@ -214,6 +219,9 @@ def _run_plugin_inspection(
     if not cfg:
         return None
 
+    from modules.inspection.sql_safety import close_inspection_sessions
+
+    data = None
     try:
         import importlib.util
         import os
@@ -311,6 +319,9 @@ def _run_plugin_inspection(
             "instance_name": instance_name,
         }
 
+    finally:
+        close_inspection_sessions(data, cfg.get('conn_attr'))
+
 
 def _run_target_inspection_inline(
     db_type: str,
@@ -323,6 +334,18 @@ def _run_target_inspection_inline(
     仅由 ``run_target_inspection``（主进程委派子进程时）或隔离子进程 CLI 直接调用；
     不要在 gevent 主进程里直接调用本函数处理 JVM 类型，否则会触发 hub 冻结。
     """
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, inspection_lease, record_session_limit
+
+    try:
+        with inspection_lease(instance, db_type):
+            result = _run_target_inspection(db_type, instance, inspector_name, template_id)
+            record_session_limit(instance, db_type, result.get('error'))
+            return result
+    except DatabaseSessionDeferred as error:
+        return {"ok": False, "error": str(error), "auto_analyze": [], "db_type": db_type}
+
+
+def _run_target_inspection(db_type, instance, inspector_name, template_id):
     if _SCRIPT_DIR not in sys.path:
         sys.path.insert(0, _SCRIPT_DIR)
 

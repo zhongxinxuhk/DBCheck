@@ -4,6 +4,10 @@
 # Copyright 2025-2026 fiyo (Jack Ge) <sdfiyon@gmail.com>
 # Author: fiyo (Jack Ge) - https://github.com/fiyo/DBCheck
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 from modules.config.version import __version__ as VER
 from i18n import get_lang, t as _t
 from modules.inspection.engine import BaseInspectionEngine
@@ -120,7 +124,7 @@ class IvorySQLInspector(BaseInspectionEngine):
 # ── 保留原有 API 兼容性（供 web_ui.py 旧代码调用）────────────────────
 def getData(ip, port, user, password, database='ivorysql', ssh_info=None, label=None, template_id=None, driver_version=''):
     inspector = IvorySQLInspector(ip, port, user, password, database, ssh_info, template_id, driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
     class CompatWrapper:
@@ -175,7 +179,7 @@ def main_cli():
         ssh_info=ssh_info
     )
 
-    ok, version = inspector.connect()
+    ok, version = inspector.connect_for_inspection()
     if not ok:
         print(_t("ivorysql_conn_fail_exit"))
         sys.exit(1)
@@ -213,7 +217,7 @@ def main(host=None, port=None, user=None, password=None, database=None, output=N
         ssh_info=ssh_info
     )
 
-    ok, version = inspector.connect()
+    ok, version = inspector.connect_for_inspection()
     if not ok:
         print(u"连接失败: {}".format(version))
         return

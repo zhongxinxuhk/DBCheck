@@ -735,7 +735,9 @@ class ClickHouseJdbcInspector(BaseInspectionEngine):
             成功返回 self.context(dict)，失败返回 (False, error_msg)。
         """
         print("\n[ClickHouse] 开始采集数据...")
-        ok, version = self.connect()
+        from modules.inspection.sql_safety import connect_inspector
+
+        ok, version = connect_inspector(self)
         if not ok:
             return False, version
 
@@ -921,7 +923,9 @@ def getData(ip, port, user, password, ssh_info=None, template_id=None,
         custom_http_headers=custom_http_headers,
         driver_version=driver_version,
         ssh_info=ssh_info, template_id=template_id)
-    ok, msg = inspector.connect()
+    from modules.inspection.sql_safety import connect_inspector
+
+    ok, msg = connect_inspector(inspector)
     if not ok:
         print(f"[ClickHouse] 连接失败: {msg}")
         return None

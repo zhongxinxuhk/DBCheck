@@ -208,6 +208,22 @@ def main(argv=None):
         'log': [],
     }
 
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, inspection_lease
+
+    try:
+        with inspection_lease(db_info, db_type):
+            return _run_task(payload, task_id, db_type, db_info, task, execute_inspection)
+    except DatabaseSessionDeferred as error:
+        message = str(error)
+        _emit_line('error', {'msg': message})
+        _emit_line('done', {'msg': message, 'task_id': task_id})
+        _write_stdout(DONE_PREFIX + json.dumps(
+            {'status': 'error', 'task_id': task_id, 'error_msg': message},
+            ensure_ascii=True) + '\n')
+        return 0
+
+
+def _run_task(payload, task_id, db_type, db_info, task, execute_inspection):
     # ── SSH 跳板：必须在 TCP 预检之前建立 ────────────────────────────────
     # 数据库只监听远端 127.0.0.1 时，用户按 Navicat 习惯填 127.0.0.1；
     # 若不先建隧道，预检直接判死（Connection refused），而预检失败只发

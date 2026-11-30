@@ -308,29 +308,35 @@ def _run_plugin_inspection(db_info, inspector_name, ssh_info):
         database=database,
         ssh_info=ssh_info
     )
-    ok, msg = inspector.connect()
-    if not ok:
-        raise RuntimeError('插件数据库连接失败: %s' % msg)
+    from modules.inspection.sql_safety import close_inspection_sessions, inspection_lease
 
-    inspector.collect_data()
+    with inspection_lease(db_info, db_type):
+        try:
+            ok, msg = inspector.connect()
+            if not ok:
+                raise RuntimeError('插件数据库连接失败: %s' % msg)
 
-    # Generate output filename consistent with built-in runners
-    from datetime import datetime
-    from modules.core.filename_safety import sanitize_filename_component
-    ts = datetime.now().strftime('%Y%m%d_%H%M%S')
-    # 保留中文/常见字符，仅收敛 Windows 非法字符与超长；旧实现用 isalnum()
-    # 会把中文标签整段替换成下划线，报告名无法辨认。
-    safe_label = sanitize_filename_component(
-        db_info.get('label') or db_type, max_length=60, fallback=db_type)
-    output_dir = str(paths.REPORTS_DIR)
-    os.makedirs(output_dir, exist_ok=True)
-    ofile = os.path.join(output_dir, '%s_%s_%s.docx' % (db_type, safe_label, ts))
+            inspector.collect_data()
 
-    report_file = inspector.generate_report(ofile, inspector_name)
-    if not report_file:
-        detail = str(getattr(inspector, 'last_report_error', '') or '').strip()
-        raise RuntimeError('Word 报告渲染失败' + ('：' + detail if detail else ''))
-    return report_file
+            # Generate output filename consistent with built-in runners
+            from datetime import datetime
+            from modules.core.filename_safety import sanitize_filename_component
+            ts = datetime.now().strftime('%Y%m%d_%H%M%S')
+            # 保留中文/常见字符，仅收敛 Windows 非法字符与超长；旧实现用 isalnum()
+            # 会把中文标签整段替换成下划线，报告名无法辨认。
+            safe_label = sanitize_filename_component(
+                db_info.get('label') or db_type, max_length=60, fallback=db_type)
+            output_dir = str(paths.REPORTS_DIR)
+            os.makedirs(output_dir, exist_ok=True)
+            ofile = os.path.join(output_dir, '%s_%s_%s.docx' % (db_type, safe_label, ts))
+
+            report_file = inspector.generate_report(ofile, inspector_name)
+            if not report_file:
+                detail = str(getattr(inspector, 'last_report_error', '') or '').strip()
+                raise RuntimeError('Word 报告渲染失败' + ('：' + detail if detail else ''))
+            return report_file
+        finally:
+            close_inspection_sessions(inspector)
 
 
 def _kill_tree(proc):
@@ -738,7 +744,10 @@ def _run_inspection_core(job_id, db_info, inspector_name, notify_on_done, handle
             # 兼容旧配置中仍能由内置运行器处理的未登记类型。
             # 中止检查点：原生驱动线程无法强杀，此处为调用前最后一道闸
             _check_cancelled(job_id, handle, '数据库采集')
-            _runner_ret = runner_map[db_type](db_info, inspector_name, ssh_info)
+            from modules.inspection.sql_safety import inspection_lease
+
+            with inspection_lease(db_info, db_type):
+                _runner_ret = runner_map[db_type](db_info, inspector_name, ssh_info)
             if isinstance(_runner_ret, (tuple, list)):
                 report_file = _runner_ret[0] if _runner_ret else None
                 if len(_runner_ret) > 2:

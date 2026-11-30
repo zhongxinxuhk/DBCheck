@@ -121,3 +121,9 @@ SSH 隧道使用系统 `known_hosts` 验证数据库主机；远端数据库连�
 官方参考：[Oracle 驱动兼容说明](https://oracle.github.io/python-oracledb/index.html)、[DM Python 接口参数](https://eco.dameng.com/document/dm/zh-cn/pm/dmpython-interface.html)、[GBase 8a 应用接入说明](https://www.gbase.cn/community/post/9704)、[Microsoft ODBC 兼容说明](https://learn.microsoft.com/en-us/sql/connect/odbc/windows/system-requirements-installation-and-driver-files)、[KingbaseES V9 文档](https://help.kingbase.com.cn/v9/)。
 
 回归测试默认读取 `scripts/fixtures/service_catalog.json` 的合成数据，不读取客户目录。客户合同回归需在本地显式设置 `DBPULSE_TEST_CATALOG` 指向私有目录。CI 使用 Python 3.12 和 `scripts/requirements-validation.txt` 固定验证依赖；正常推送与自动上游同步均执行服务及数据安全回归。
+
+### 巡检与监控的连接配额
+
+- 同一 DBCheck 数据目录下，手动与定时巡检、后台监控、实时指标和连接测试按配置端点共享一个执行名额。后台采集或连接测试遇到占用会跳过，巡检等待最多 30 秒。
+- 一个执行名额对应一次任务，专项查询或集群驱动可能在该任务内使用多条连接。任务结束、查询失败或报告失败时释放任务持有的会话。识别到数据库拒绝新增会话时，该端点暂停新建连接 60 秒，随后由下一次任务重新探测。
+- 生产库使用独立的巡检账号。由 DBA 按数据库版本设置账号或资源组的会话上限，给业务和管理连接预留容量。首次部署时实测完整巡检峰值，再为同账号跨节点、跨 DBCheck 实例和驱动拓扑连接分配总额度。数据库侧配额负责约束不同数据目录、主机别名和外部客户端的总用量。

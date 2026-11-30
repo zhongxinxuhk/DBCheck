@@ -16,6 +16,11 @@ MongoDB 连接配置数据类 + URI 构建器。
   - SRV 模式下 port 被忽略（由 DNS SRV 记录决定）
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 from dataclasses import dataclass, field
 from urllib.parse import quote_plus
 from typing import Dict
@@ -168,6 +173,7 @@ class MongoConnectionConfig:
             "serverSelectionTimeoutMS": 5000,
             "connectTimeoutMS": 5000,
             "socketTimeoutMS": 10000,
+            "maxPoolSize": 1,
         }
 
         if self.tls:

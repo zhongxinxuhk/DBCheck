@@ -45,7 +45,7 @@ def getData(ip, port, user, password, ssh_info=None, db_name=None, template_id=N
     新代码应该直接使用 DmInspector 类。
     """
     inspector = DmInspector(ip, port, user, password, db_name, ssh_info, template_id, driver_version=driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
 
@@ -222,8 +222,8 @@ class DmInspector(BaseInspectionEngine):
                                os.path.join(str(PROJECT_ROOT), 'drivers', 'dm')],
                 recursive=True,
             )
-        except Exception as e:  # noqa: BLE001
-            print("达梦统一连接层调用失败，回退 dmPython:", e)
+        except Exception as error:
+            _meta = {'error': str(error)}
 
         if _conn is not None:
             self.conn = _conn
@@ -231,8 +231,10 @@ class DmInspector(BaseInspectionEngine):
             version = self._detect_version()
             print(_t("dm8_connect_success").format(host=self.host, port=self.port))
             return True, version
-        else:
-            print("达梦 JDBC 连接失败，回退 dmPython:", (_meta or {}).get('error', ''))
+        jdbc_error = (_meta or {}).get('error') or ''
+        if not self._can_retry_with_native_driver(jdbc_error):
+            return False, jdbc_error
+        print("达梦 JDBC 连接失败，回退 dmPython:", jdbc_error)
 
         # ── 回退 dmPython ──────────────────────────────────────────
         try:
@@ -304,7 +306,7 @@ def main_cli():
         driver_version=args.driver_version
     )
 
-    ok, version = inspector.connect()
+    ok, version = inspector.connect_for_inspection()
     if not ok:
         print(_t("dm8_conn_fail_exit"))
         sys.exit(1)
@@ -342,7 +344,7 @@ def main(host=None, port=None, user=None, password=None, database=None, output=N
         ssh_info=ssh_info
     )
 
-    ok, version = inspector.connect()
+    ok, version = inspector.connect_for_inspection()
     if not ok:
         print(u"连接失败: {}".format(version))
         return

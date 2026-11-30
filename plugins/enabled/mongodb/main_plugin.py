@@ -18,6 +18,11 @@ MongoDB 数据库巡检插件 v2.0
   - 12+ 章节、20+ 采集项
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 import os
 import sys
 import json
@@ -170,6 +175,11 @@ class MongodbInspector(BaseInspectionEngine):
             return False, version
         except Exception as e:
             return False, str(e)
+        finally:
+            from modules.inspection.sql_safety import close_inspection_sessions
+
+            close_inspection_sessions(self)
+            self.client = None
 
     @staticmethod
     def _safe_uri(uri: str) -> str:

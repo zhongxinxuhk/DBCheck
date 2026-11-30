@@ -72,7 +72,11 @@ def collect_native(inst):
         # 原始异常进服务端日志，面向大屏只给友好文案
         print('[screen][native] %s 采集失败: %r' % (label, e), flush=True)
         try:
+            from modules.inspection.sql_safety import is_session_limit_error
             from modules.monitor.engine import _friendly_db_error
+
+            if is_session_limit_error(e):
+                return _dead('数据库会话已达上限（too many connections）')
             return _dead(_friendly_db_error(e))
         except Exception:
             return _dead('数据库连接或查询异常，请检查实例配置或查看服务端日志')
@@ -177,6 +181,7 @@ def _redis_client(inst):
     db_type = (inst.get('db_type') or '').lower()
     kw = dict(host=inst.get('host'), port=int(inst.get('port') or 6379),
               password=inst.get('password') or None,
+              max_connections=1,
               socket_timeout=_REQ_TIMEOUT, socket_connect_timeout=_REQ_TIMEOUT,
               decode_responses=True, encoding_errors='replace', protocol=2)
     if inst.get('user'):

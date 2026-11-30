@@ -578,8 +578,11 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
     _emit('log', {'msg': _t(cfg['log_start_key']).format(ts=_ts())})
     _emit('inspection_step', {'step': 0, 'msg': _t('webui.log_connecting').format(ts=_ts(), host=db_info['ip'], port=db_info['port'])})
 
+    from modules.inspection.sql_safety import close_inspection_sessions, record_session_limit
+
     _tunnel = None      # SSH 本地端口转发（若配置了 SSH）
     data = None
+    session_closed = False
     conn_info: dict = db_info  # 实际用于建连的参数（隧道场景下主机/端口会被改写）
     # 子进程巡检（jdbc_inspection_cli）已提前建好隧道并通过 _conn_ip/_conn_port
     # 传入，此时直接复用，避免在建好的隧道上再套一层隧道。
@@ -811,7 +814,11 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
         except Exception as e:
             _emit('log', {'msg': f"[插件] 执行跳过: {e}"})
 
-        ofile_result = data.generate_report(ofile, inspector_nm)
+        try:
+            ofile_result = data.generate_report(ofile, inspector_nm)
+        finally:
+            session_closed = True
+            close_inspection_sessions(data, cfg['conn_attr'])
         print(f"[DEBUG] generate_report 返回: {ofile_result}")
         print(f"[DEBUG] ofile 路径: {ofile}")
         if ofile_result and os.path.exists(ofile_result):
@@ -1035,6 +1042,7 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
         _emit('done', {'msg': _t('webui.log_inspection_done').format(ver=ver), 'task_id': task_id,
                        'ai_advice': context.get('ai_advice', '')})
     except Exception as e:
+        record_session_limit(db_info, db_type, e)
         import traceback
         _tb = traceback.format_exc()
         # 巡检失败：错误信息必须可见（此前 traceback 走 stdout 非事件行被主进程
@@ -1054,8 +1062,8 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
             task['error_msg'] = str(e)
         print(f"[巡检] ===== 巡检任务结束（异常）：{_insp_name} ({_insp_host}) db_type={db_type} =====", flush=True)
     finally:
-        if db_type == 'gbase8a' and data is not None:
-            data.close()
+        if not session_closed:
+            close_inspection_sessions(data, cfg['conn_attr'])
         # 关掉 SSH 隧道（含失败路径），避免端口/连接泄漏
         if _tunnel is not None:
             try:

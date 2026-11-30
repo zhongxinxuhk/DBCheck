@@ -17,7 +17,7 @@ OceanBase 社区版 MySQL 租户与 MySQL 协议/参数高度兼容，本模块�
 使用方式：
     from modules.entrypoints.main_oceanbase import OceanBaseInspector
     inspector = OceanBaseInspector(host, port=2881, user, password, database=tenant_name)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if ok:
         inspector.collect_data()
         inspector.generate_report(output_file, inspector_name)
@@ -98,6 +98,8 @@ class OceanBaseInspector(BaseInspectionEngine):
 
         巡检子进程未 gevent monkey-patch，pymysql 原生调用安全。
         """
+        if not self._can_retry_with_native_driver(reason):
+            return False, reason
         try:
             import pymysql
             # OceanBase MySQL 租户：库名（database）为空时直接连到租户（不指定 database），
@@ -319,7 +321,7 @@ def getData(ip, port=2881, user='root', password='', database=None,
     新代码应该直接使用 OceanBaseInspector 类。
     """
     inspector = OceanBaseInspector(ip, port, user, password, database, ssh_info, template_id, driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
     # 为了兼容旧代码，返回一个对象，其中包含 conn_db2 属性
@@ -379,7 +381,7 @@ def main():
     database = input(u"租户名 [sys]: ") or "sys"
 
     inspector = OceanBaseInspector(host, port, user, password, database)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         print(u"连接失败: {}".format(ver))
         return

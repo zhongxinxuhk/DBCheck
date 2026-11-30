@@ -10,6 +10,11 @@ HaloDB 兼容 PostgreSQL 协议（PG14 内核血统），使用 PostgreSQL JDBC 
 （org.postgresql.Driver / jdbc:postgresql://），psycopg2 作为直连回退。
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 from modules.inspection.engine import BaseInspectionEngine
 
 import warnings
@@ -87,7 +92,7 @@ class HaloDBInspector(BaseInspectionEngine):
 # ── 保留原有 API 兼容性（供 web 层旧代码调用）────────────────────
 def getData(ip, port, user, password, database='halo', ssh_info=None, label=None, template_id=None, driver_version=''):
     inspector = HaloDBInspector(ip, port, user, password, database, ssh_info, template_id, driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
 
@@ -145,7 +150,7 @@ def main_cli():
         ssh_info=ssh_info
     )
 
-    ok, version = inspector.connect()
+    ok, version = inspector.connect_for_inspection()
     if not ok:
         print(f"连接失败: {version}")
         sys.exit(1)
