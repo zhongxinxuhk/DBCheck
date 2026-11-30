@@ -190,6 +190,7 @@ a = Analysis(
         'modules.db_types', 'modules.disaster_recovery', 'modules.objstore',
         'modules.pluginkit',
         'modules.desktop.offline_update',
+        'modules.desktop.windows_update_progress',
     ],
     hookspath=[],
     hooksconfig={},

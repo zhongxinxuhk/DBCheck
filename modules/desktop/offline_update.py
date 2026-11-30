@@ -82,6 +82,29 @@ class OfflineUpdateRecoveryRequired(OfflineUpdateError):
     """Rollback could not complete; the previous files remain in the backup."""
 
 
+class _TransferProgress:
+    """Report actual bytes at most once per percentage point."""
+
+    def __init__(self, callback, label, total):
+        self.callback = callback
+        self.label = label
+        self.total = total
+        self.percent = -1
+        self.report(0)
+
+    def report(self, completed):
+        if self.callback is None or not self.total:
+            return
+        percent = min(100, completed * 100 // self.total)
+        if percent > self.percent:
+            self.percent = percent
+            unit = 1024 * 1024
+            self.callback(
+                f"{self.label} {percent}%（{completed / unit:.1f} / {self.total / unit:.1f} MiB）",
+                percent,
+            )
+
+
 def _hash(path: Path) -> str:
     value = hashlib.sha256()
     with path.open("rb") as source:
@@ -219,7 +242,7 @@ def _validate_no_runtime_data(root: Path) -> None:
 
 
 def _extract_archive(
-    source: Path, destination: Path, progress=None
+    source: Path, destination: Path, progress=None, *, transfer_progress=None
 ) -> tuple[int, int]:
     notify = progress or (lambda message: None)
     try:
@@ -235,6 +258,7 @@ def _extract_archive(
         raw.mkdir(parents=True, exist_ok=True)
         notify(f"正在校验并解压离线包（{len(files)} 个文件）…")
         copied = 0
+        transfer = _TransferProgress(transfer_progress, "正在解压并校验 ZIP", required)
         for index, info in enumerate(files, 1):
             relative = _safe_member(info.filename)
             target = raw.joinpath(*relative.parts)
@@ -249,6 +273,7 @@ def _extract_archive(
                             break
                         writer.write(block)
                         copied += len(block)
+                        transfer.report(copied)
             except (
                 OSError,
                 zipfile.BadZipFile,
@@ -260,7 +285,7 @@ def _extract_archive(
                 ) from error
             if target.stat().st_size != info.file_size:
                 raise OfflineUpdateError("离线包文件长度不正确：" + info.filename)
-            if index == len(files) or index % 250 == 0:
+            if transfer_progress is None and (index == len(files) or index % 250 == 0):
                 notify(f"已解压 {index}/{len(files)} 个文件…")
     return len(files), copied
 
@@ -487,7 +512,7 @@ class OfflineUpdate:
         marker = _read_json(self.root / "dbpulse-portable.json")
         return str(marker.get("version") or "").strip()
 
-    def prepare(self, source, progress=None) -> PreparedUpdate:
+    def prepare(self, source, progress=None, *, transfer_progress=None) -> PreparedUpdate:
         notify = progress or (lambda message: None)
         source = Path(source).expanduser().resolve()
         if not source.is_file():
@@ -502,7 +527,10 @@ class OfflineUpdate:
         stage.mkdir(parents=True)
         self._prune_staging(keep=stage)
         try:
-            files, size = _extract_archive(source, stage, notify)
+            files, size = _extract_archive(
+                source, stage, notify, transfer_progress=transfer_progress
+            )
+            notify("正在核验更新包的程序文件和版本…")
             mode, root = _detect_layout(stage)
             if mode != self.mode:
                 expected = (
@@ -1150,7 +1178,11 @@ def run_update_helper(transaction_path, progress=None) -> dict:
     if launcher != installation / "DBPulse.exe" or not launcher.is_file():
         raise OfflineUpdateError("更新助手启动器路径不正确")
     log = backup / "helper.log"
-    notify = progress or (lambda message: _helper_log(log, message))
+    def notify(message):
+        _helper_log(log, message)
+        if progress is not None:
+            progress(message)
+
     backup.mkdir(parents=True, exist_ok=True)
     notify("更新助手已启动，等待启动器退出…")
     process_id = int(data.get("launcher_pid") or 0)
@@ -1229,6 +1261,7 @@ def run_update_helper(transaction_path, progress=None) -> dict:
         _write_json(transaction_file, transaction)
         notify("程序文件已替换，正在启动新版本…")
         launcher_process = _start_launcher(launcher)
+        notify("正在等待新版本服务通过健康检查…")
         if not _wait_health(health_url, True, 180.0, 1.0):
             raise OfflineUpdateError("新版本后台服务未能通过健康检查")
         transaction.update(
@@ -1292,8 +1325,22 @@ def helper_main(arguments=None) -> int:
     if index + 1 >= len(arguments):
         return 2
     transaction = Path(arguments[index + 1])
+    if os.name == "nt":
+        # The detached Windows helper owns its own window. Other platforms
+        # can import and exercise the updater without loading Tk.
+        from importlib import import_module
+
+        try:
+            window = import_module("modules.desktop.windows_update_progress").run_update_window
+        except ImportError:
+            return _execute_helper(transaction)
+        return window(lambda progress: _execute_helper(transaction, progress))
+    return _execute_helper(transaction)
+
+
+def _execute_helper(transaction, progress=None):
     try:
-        run_update_helper(transaction)
+        run_update_helper(transaction, progress)
         return 0
     except Exception as error:
         data = _read_json(transaction)
@@ -1327,4 +1374,6 @@ def helper_main(arguments=None) -> int:
                     log,
                     "failed to restart previous launcher: " + str(restart_error),
                 )
+        if progress is not None:
+            progress("更新未完成：" + str(error))
         return 1

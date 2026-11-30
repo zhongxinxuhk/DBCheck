@@ -23,6 +23,7 @@ from modules.desktop.log_output import LogOutput
 from modules.desktop.maintenance import Maintenance, CrashRecovery
 from modules.desktop.offline_update import OfflineUpdate, OfflineUpdateError
 from modules.desktop.online_update import GitHubAuthenticationRequired, GitHubUpdate, RELEASES_URL
+from modules.desktop.windows_update_progress import UpdateProgressBar
 
 ADDRESS = "http://127.0.0.1:5003"
 # 大屏为匿名只读页，点击后无需登录即可投屏查看实例状态。
@@ -1437,8 +1438,9 @@ def main():
     test_ok = False
 
     log_reader = LogOutput(backend.log_path)
+    update_bar = UpdateProgressBar(buttons.master)
 
-    def action(method, label="正在处理，请稍候…"):
+    def action(method, label="正在处理，请稍候…", *, updating=False):
         nonlocal busy
         if busy:
             return
@@ -1446,6 +1448,8 @@ def main():
         backend.error = ""
         tray.busy = True
         detail.set(label)
+        if updating:
+            update_bar.show(label)
         events.put(("log", "[DBPulse] " + label + "\n"))
 
         def worker():
@@ -1467,8 +1471,8 @@ def main():
         recovery.intentional(False)
         action(backend.stop, "正在停止服务…")
 
-    def update_progress(message):
-        events.put(("log", "[更新] " + message + "\n"))
+    def update_progress(message, percent=None):
+        events.put(("update_progress", (message, percent)))
 
     def stage_update(prepare, *, online=False):
         if not backend.owned_running() and backend.healthy():
@@ -1485,8 +1489,13 @@ def main():
             filetypes=[("DBPulse 离线更新包", "*.zip")],
         )
         if selected:
-            action(lambda: stage_update(lambda: updater.prepare(selected, update_progress)),
-                   "正在校验离线更新包…")
+            action(
+                lambda: stage_update(lambda: updater.prepare(
+                    selected, update_progress, transfer_progress=update_progress
+                )),
+                "正在校验离线更新包…",
+                updating=True,
+            )
 
     def check_online_update(token=None):
         if busy or pending_update is not None or pending_online is not None:
@@ -1501,7 +1510,7 @@ def main():
             else:
                 events.put(("online_release", (online, release)))
 
-        action(check, "正在检查 GitHub 发行版…")
+        action(check, "正在检查 GitHub 发行版…", updating=True)
 
     def show_online_release(result):
         if quitting or closing.is_set():
@@ -1527,8 +1536,13 @@ def main():
             "现在下载并校验？下载期间服务继续运行，安装前还会再次确认。"
         )
         if messagebox.askyesno("在线更新", message, parent=root):
-            action(lambda: stage_update(lambda: online.prepare(release, update_progress), online=True),
-                   "正在下载及校验 GitHub 更新包…")
+            action(
+                lambda: stage_update(lambda: online.prepare(
+                    release, update_progress, transfer_progress=update_progress
+                ), online=True),
+                "正在下载及校验 GitHub 更新包…",
+                updating=True,
+            )
 
     start = ttk.Button(
         buttons, text="启动服务", command=start_service,
@@ -1730,7 +1744,7 @@ def main():
                         pass
                 raise
 
-        action(handoff, f"正在停止服务并准备{label}…")
+        action(handoff, f"正在停止服务并准备{label}…", updating=True)
 
     def maintenance_tick():
         if not busy and not quitting:
@@ -1852,6 +1866,11 @@ def main():
                     backend.error = message
                     append_log("[错误] " + message + "\n")
                     show()
+                elif kind == "update_progress":
+                    stage, percent = message
+                    update_bar.show(stage, percent)
+                    if percent in {None, 100}:
+                        append_log("[更新] " + stage + "\n")
                 elif kind == "update_prepared":
                     pending_update = message
                 elif kind in {"online_auth_required", "online_release"}:
@@ -1863,6 +1882,8 @@ def main():
             elif event == "idle":
                 busy = False
                 tray.busy = False
+                if not restarting_for_update and update_bar.frame.winfo_manager():
+                    update_bar.hide()
             elif event == "show":
                 show()
             elif event == "browser":
@@ -1951,12 +1972,19 @@ def main():
             nonlocal test_ok
             events.put(True)
             events.put(("log", "[自检] 日志输出正常\n"))
+            events.put(("update_progress", ("[自检] 正在下载 37%", 37)))
 
             def verify():
                 nonlocal test_ok
                 running_ok = (
                     status.get() == "运行中" and indicator.cget("fg") == "#137c51"
                 )
+                progress_ok = (
+                    update_bar.frame.winfo_ismapped()
+                    and update_bar.mode == "determinate"
+                    and float(update_bar.bar.cget("value")) == 37
+                )
+                events.put("idle")
                 hidden_ok = False
                 if tray.available:
                     hide()
@@ -2015,6 +2043,7 @@ def main():
                             )
                     except Exception as error:
                         backup_error = str(error)
+                    progress_hidden = not update_bar.frame.winfo_ismapped()
                     tray_ok = tray.available and hidden_ok
                     allow_headless = '--allow-headless-tray' in sys.argv
                     test_ok = (
@@ -2023,12 +2052,16 @@ def main():
                         and log_ok
                         and running_ok
                         and stopped_ok
+                        and progress_ok
+                        and progress_hidden
                         and (tray_ok or (allow_headless and not tray.available))
                         and restored_ok
                     )
                     output = {
                         "ok": test_ok,
                         "log_output": log_ok,
+                        "update_progress_visible": progress_ok,
+                        "update_progress_cleared": progress_hidden,
                         "backup_round_trip": backup_ok,
                         "automatic_backup_verification_and_recovery": maintenance_ok,
                         "backup_error": backup_error,

@@ -17,7 +17,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from modules.core.brand import PROJECT_URL
 from modules.desktop.offline_update import (
-    MAX_TOTAL_BYTES, PLATFORM, OfflineUpdateError, PreparedUpdate, _read_json, _version_key,
+    MAX_TOTAL_BYTES, PLATFORM, OfflineUpdateError, PreparedUpdate,
+    _TransferProgress, _read_json, _version_key,
 )
 
 
@@ -183,7 +184,7 @@ class GitHubUpdate:
             raise OfflineUpdateError("发行版 SHA256SUMS.txt 中缺少唯一匹配的更新包校验值")
         return checksums[0]
 
-    def prepare(self, release, progress=None) -> PreparedUpdate:
+    def prepare(self, release, progress=None, *, transfer_progress=None) -> PreparedUpdate:
         """Download, verify and stage without stopping or modifying the installation."""
         notify = progress or (lambda _: None)
         self.installer.backups.mkdir(parents=True, exist_ok=True)
@@ -192,13 +193,15 @@ class GitHubUpdate:
             if shutil.disk_usage(folder).free < release.size:
                 raise OfflineUpdateError("磁盘剩余空间不足，无法下载 GitHub 更新包")
             source = folder / release.name
+            notify("正在获取 GitHub 更新包校验值…")
             checksum = self._checksum(release)
             digest = hashlib.sha256()
             received = 0
             next_progress = 0
-            notify(f"正在下载 GitHub 发行版 {release.version} · {release.name}")
+            notify(f"正在连接 GitHub 下载 {release.version}…")
             try:
                 with self._request(f"/assets/{release.asset_id}", "application/octet-stream") as response, source.open("wb") as file:
+                    transfer = _TransferProgress(transfer_progress, "正在下载更新包", release.size)
                     while block := response.read(1024 * 1024):
                         received += len(block)
                         if received > release.size:
@@ -206,7 +209,8 @@ class GitHubUpdate:
                         digest.update(block)
                         file.write(block)
                         percent = received * 100 // release.size
-                        if percent >= next_progress:
+                        transfer.report(received)
+                        if transfer_progress is None and percent >= next_progress:
                             notify(f"已下载 {percent}%")
                             next_progress = percent + 10
             except (URLError, OSError):
@@ -214,7 +218,9 @@ class GitHubUpdate:
             if received != release.size or digest.hexdigest() != checksum:
                 raise OfflineUpdateError("GitHub 更新包的大小或 SHA-256 校验不匹配，已取消更新")
             notify("GitHub 更新包 SHA-256 校验通过，正在校验包内文件…")
-            prepared = self.installer.prepare(source, notify)
+            prepared = self.installer.prepare(
+                source, notify, transfer_progress=transfer_progress
+            )
             if (_version_key(release.version) != _version_key(prepared.version)
                     or _version_key(prepared.version) <= _version_key(prepared.current_version)):
                 prepared.cleanup()
