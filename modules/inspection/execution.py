@@ -841,6 +841,13 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
                 _msg = f'{_msg}：{_detail}'
             _emit('log', {'msg': f"[ERROR] {_msg}（报告文件：{file_name}）"})
             raise RuntimeError(_msg)
+        _warnings = list(getattr(data, '_report_warnings', []) or [])
+        if not _warnings:
+            _warnings = list(
+                getattr(getattr(data, 'inspector', None), '_report_warnings', []) or []
+            )
+        for _warning in _warnings:
+            _emit('log', {'msg': f'[WARN] {_warning}'})
         _emit('log', {'msg': _t('webui.log_report_ok').format(fname=file_name)})
         print(f"[REPORT] 报告已生成: {ofile_result}")
         print(f"[REPORT] 文件是否存在: {os.path.exists(ofile_result)}")
