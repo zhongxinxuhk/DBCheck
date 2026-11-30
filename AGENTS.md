@@ -23,7 +23,7 @@ Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 ```
 
-自研部分的授权文件：`LICENSE-PolyForm-Noncommercial-1.0.0.txt`（完整条款）、
+自研部分的授权文件：`LICENSE-PolyForm-Noncommercial-1.0.0`（完整条款）、
 `LICENSE-COMMERCIAL.md`（商业授权说明与申请方式）。上游 Apache 2.0 仍由根目录
 `LICENSE`、`NOTICE` 承载，本节的授权调整只作用于完全自研文件，不改变上游权利。
 
@@ -233,7 +233,7 @@ See 9.1 for placement rules that survive `--fix`.
 ### 9.3 自研部分许可证 / Licensing of Self-Developed Portions
 
 Newly created files that contain no upstream code are licensed under
-**PolyForm Noncommercial 1.0.0** (`LICENSE-PolyForm-Noncommercial-1.0.0.txt`) for
+**PolyForm Noncommercial 1.0.0** (`LICENSE-PolyForm-Noncommercial-1.0.0`) for
 noncommercial use, with a separate **commercial license** available on written
 request (`LICENSE-COMMERCIAL.md`). Files that contain upstream fiyo (Jack Ge) code,
 including modified upstream files, stay under the **Apache License 2.0** — this is

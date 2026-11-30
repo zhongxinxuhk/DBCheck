@@ -25,7 +25,7 @@ portions** of DBPulse, which are otherwise licensed under PolyForm Noncommercial
 
 个人学习、研究、实验、测试、兴趣爱好，以及慈善机构、教育机构、公共研究机构、
 公共安全与卫生机构、环保机构、政府机构的使用，均按 **PolyForm Noncommercial 1.0.0**
-免费许可，无需另行申请。完整条款见 `LICENSE-PolyForm-Noncommercial-1.0.0.txt`。
+免费许可，无需另行申请。完整条款见 `LICENSE-PolyForm-Noncommercial-1.0.0`。
 
 ## 3. 需要商业授权的情形 / Commercial Use Requiring a License
 

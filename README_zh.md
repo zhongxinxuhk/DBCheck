@@ -26,7 +26,7 @@ docker pull ghcr.io/zhongxinxuhk/dbpulse:latest
 > 基于 fiyo (Jack Ge) 的上游开源项目 **DBCheck** 演进。
 
 [![Version](https://img.shields.io/badge/Version-v26.11.5.1-blue.svg)]()
-[![License: PolyForm NC 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-orange.svg)](./LICENSE-PolyForm-Noncommercial-1.0.0.txt)
+[![License: PolyForm NC 1.0.0](https://img.shields.io/badge/License-PolyForm%20Noncommercial%201.0.0-orange.svg)](LICENSE-PolyForm-Noncommercial-1.0.0)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-blue.svg)](./LICENSE)
 [![Python](https://img.shields.io/badge/Python-3.10%2B-blue.svg)]()
 [![AI](https://img.shields.io/badge/AI-Ollama%20%7C%20OpenAI-orange.svg)]()
