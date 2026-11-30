@@ -12,7 +12,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
@@ -161,8 +161,7 @@ class CompatibilityTests(unittest.TestCase):
         inspector=module.MssqlJdbcInspector('localhost',1433,'fixture','fixture',template_id=template['id'])
         inspector.cursor=Mock()
         inspector._execute_query_safe=Mock(return_value={'columns':[],'data':[]})
-        from functools import partial
-        with __import__('unittest').mock.patch('modules.inspection.dal.get_chapters_by_template',partial(dal.get_chapters_by_template,db_path=self.db)), __import__('unittest').mock.patch('modules.inspection.dal.get_queries_by_chapter',partial(dal.get_queries_by_chapter,db_path=self.db)):
+        with patch('modules.core.paths.INSPECTION_DB', Path(self.db)):
             chapters=inspector._load_chapters_from_db()
         queries=[q for ch in chapters for q in ch['queries'] if q['enabled']]
         self.assertTrue(queries)

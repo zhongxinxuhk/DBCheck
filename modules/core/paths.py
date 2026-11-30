@@ -194,6 +194,10 @@ def ensure_data_dir_migrated():
             return False
         import shutil
         new_dir.parent.mkdir(parents=True, exist_ok=True)
+        if new_dir.exists():
+            # shutil.move nests the old directory under an existing directory.
+            # Remove only an empty destination so the database files land directly in data/.
+            new_dir.rmdir()
         shutil.move(str(old_dir), str(new_dir))
         print("[paths] 运行时数据已从 %s 迁移到 %s（升级不再丢失用户数据）"
               % (old_dir, new_dir))

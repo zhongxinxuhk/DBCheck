@@ -18,7 +18,6 @@ import os
 import shutil
 import zipfile
 import sys
-from datetime import datetime
 
 
 def main():
@@ -30,12 +29,7 @@ def main():
     version = sys.argv[2]
 
     src = os.path.join(distpath, "DBPulse-Windows")
-    dst_name = (
-        "DBPulse-Windows-x86_64-"
-        + version
-        + "-"
-        + datetime.now().strftime("%Y%m%d-%H%M%S")
-    )
+    dst_name = "DBPulse-Windows-x86_64"
     dst = os.path.join(distpath, dst_name)
     zip_path = dst + ".zip"
 
@@ -43,7 +37,7 @@ def main():
         print("[ERROR] Source directory not found: " + src)
         sys.exit(1)
 
-    # Copy source to versioned folder
+    # Refuse to overwrite an extracted installation at the stable path.
     shutil.copytree(
         src,
         dst,
@@ -62,20 +56,6 @@ def main():
     )
     with open(os.path.join(dst, "start.bat"), "w", encoding="utf-8") as f:
         f.write(start_bat)
-
-    # Write start.sh
-    start_sh = (
-        "#!/bin/bash\n"
-        'cd "$(dirname "$0")"\n'
-        "echo ==========================================\n"
-        'echo "  DBPulse Database Inspection Tool"\n'
-        "echo ==========================================\n"
-        'echo "Starting Web UI server..."\n'
-        'echo "Open browser: http://localhost:5003"\n'
-        "exec ./dbcheck.exe web\n"
-    )
-    with open(os.path.join(dst, "start.sh"), "w", encoding="utf-8") as f:
-        f.write(start_sh)
 
     # Write README.txt
     readme = (

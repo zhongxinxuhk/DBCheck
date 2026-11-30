@@ -47,10 +47,9 @@ def main():
         text = (ROOT / 'build' / f'dbcheck_{platform}.spec').read_text()
         ast.parse(text)
         assert "name='DBPulse-" in text
-    for name in ('rebuild-linux.yml',):
-        text = (ROOT / '.github/workflows' / name).read_text()
-        assert 'dist/DBPulse-' in text
-        assert 'dist/RaccoonX-' not in text
+    portable_workflow = (ROOT / '.github/workflows/portable-release.yml').read_text()
+    assert 'release-assets/DBPulse-Windows-x86_64.zip' in portable_workflow
+    assert 'portable-component-linux' not in portable_workflow
     release_workflow=(ROOT/'.github/workflows/build-release.yml').read_text()
     assert './.github/workflows/portable-release.yml' in release_workflow
     assert 'needs: [checks, version, packages]' in release_workflow

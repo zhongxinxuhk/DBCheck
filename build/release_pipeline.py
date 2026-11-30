@@ -30,8 +30,10 @@ from portable_bundle import (
     verify_bundled_runtime,
 )
 
-TARGETS = ("windows-x86_64", "linux-x86_64", "linux-arm64")
-TRANSFER_TARGETS = TARGETS
+TARGETS = ("windows-x86_64",)
+CLIENT_ROOT = "DBPulse-Windows-x86_64"
+CLIENT_ARCHIVE = CLIENT_ROOT + ".zip"
+LEGACY_TARGETS = ("windows-x86_64", "linux-x86_64", "linux-arm64")
 TRAIN = re.compile(r"^v1\.0\.(\d+)$")
 MARKER = "<!-- dbpulse-release-pipeline:v1 -->"
 
@@ -260,62 +262,57 @@ def assemble(components, destination, version, sha):
     stamp(version)
     destination.mkdir(parents=True, exist_ok=True)
     assets = []
-    variants = [(platform, (platform,)) for platform in TARGETS] + [
-        ("Windows-Linux-Portable", TRANSFER_TARGETS)
-    ]
     with tempfile.TemporaryDirectory(prefix="dbpulse-release-") as temporary:
-        for label, platforms in variants:
-            bundle = Path(temporary) / ("DBPulse-" + version + "-" + label)
-            stage_resources(bundle, platforms)
-            verification = {}
-            for platform in platforms:
-                runtime = components / "runtime" / platform
-                add_component(
-                    bundle,
-                    platform,
-                    components / "bin" / platform,
-                    runtime / "jre",
-                    json.loads((runtime / "receipt.json").read_text()),
-                )
-                verification[platform] = json.loads(
-                    (components / "verification" / (platform + ".json")).read_text()
-                )
-                if (
-                    verification[platform].get("ok") is not True
-                    or verification[platform].get("version") != version
-                    or verification[platform].get("source_commit") != sha
-                ):
-                    raise ValueError(
-                        "Native component verification/version is missing: " + platform
-                    )
-            (bundle / "build-verification.json").write_text(
-                json.dumps(
-                    {
-                        "version": version,
-                        "source_commit": sha,
-                        "components": verification,
-                    },
-                    ensure_ascii=False,
-                    indent=2,
-                ),
-                encoding="utf-8",
+        bundle = Path(temporary) / CLIENT_ROOT
+        stage_resources(bundle, TARGETS)
+        verification = {}
+        for platform in TARGETS:
+            runtime = components / "runtime" / platform
+            add_component(
+                bundle,
+                platform,
+                components / "bin" / platform,
+                runtime / "jre",
+                json.loads((runtime / "receipt.json").read_text()),
             )
-            output = destination / (bundle.name + ".zip")
-            archive_bundle(bundle, output)
-            assets.append(
+            verification[platform] = json.loads(
+                (components / "verification" / (platform + ".json")).read_text()
+            )
+            if (
+                verification[platform].get("ok") is not True
+                or verification[platform].get("version") != version
+                or verification[platform].get("source_commit") != sha
+            ):
+                raise ValueError(
+                    "Native component verification/version is missing: " + platform
+                )
+        (bundle / "build-verification.json").write_text(
+            json.dumps(
                 {
-                    "name": output.name,
-                    "sha256": digest(output),
-                    "bytes": output.stat().st_size,
-                    "platforms": list(platforms),
-                }
-            )
-            shutil.rmtree(bundle)
+                    "version": version,
+                    "source_commit": sha,
+                    "components": verification,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ),
+            encoding="utf-8",
+        )
+        output = destination / CLIENT_ARCHIVE
+        archive_bundle(bundle, output)
+        assets.append(
+            {
+                "name": output.name,
+                "sha256": digest(output),
+                "bytes": output.stat().st_size,
+                "platforms": list(TARGETS),
+            }
+        )
+        shutil.rmtree(bundle)
     manifest = {
         "version": version,
         "source_commit": sha,
         "assets": assets,
-        "minimum_glibc": "2.28",
     }
     (destination / "release-manifest.json").write_text(
         json.dumps(manifest, indent=2) + "\n"
@@ -373,9 +370,34 @@ def transfer_verify(archive, fixture, platform, output):
                 ).resolve().is_relative_to((bundle / "data").resolve()):
                     raise ValueError("Invalid transfer fixture path")
             package.extractall(bundle)
-        result = run_check(bundle, platform, ["--portable-transfer-check"])
-        if result.get("source_platform") != "windows-x86_64":
+        if platform not in TARGETS:
+            raise ValueError("Only the Windows client can be verified in place")
+        previous = run_check(bundle, platform, ["--portable-transfer-check"])
+        if previous.get("ok") is not True or previous.get("source_platform") != "windows-x86_64":
             raise ValueError("Transfer state was not created by the Windows binary")
+        sys.path.insert(0, str(ROOT))
+        from modules.desktop.offline_update import OfflineUpdate
+
+        data = bundle / "data"
+        retained = {
+            data / "dbc_config.json": b'{"ci_fixture": true}',
+            data / "scheduler_jobs.json": b'[]',
+            data / "reports" / "ci-fixture.txt": b"retained report",
+        }
+        for path, content in retained.items():
+            if not path.exists():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            retained[path] = path.read_bytes()
+        updater = OfflineUpdate(bundle / "bin" / platform)
+        update = updater.apply(updater.prepare(archive))
+        result = run_check(bundle, platform, ["--portable-transfer-check"])
+        if result.get("ok") is not True or result.get("source_platform") != "windows-x86_64":
+            raise ValueError("Windows state was not preserved by the update")
+        if any(not path.is_file() or path.read_bytes() != content for path, content in retained.items()):
+            raise ValueError("Configuration, schedules or reports changed during the update")
+        result = dict(result, in_place_update_verified=True, runtime_files_preserved=True)
+        result["installed_version"] = update["version"]
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(json.dumps(result, indent=2))
         print(json.dumps(result))
@@ -385,17 +407,12 @@ def verify_assets(directory, version, sha):
     manifest = json.loads((directory / "release-manifest.json").read_text())
     if manifest["version"] != version or manifest["source_commit"] != sha:
         raise ValueError("Release artifacts belong to a different version or commit")
-    expected = {
-        f"DBPulse-{version}-{label}.zip"
-        for label in (*TARGETS, "Windows-Linux-Portable")
-    }
-    names = [asset["name"] for asset in manifest["assets"]]
-    if len(names) != len(expected) or set(names) != expected:
-        raise ValueError(
-            "Release needs Windows x64, Linux x64, Linux ARM64 and the Windows/Linux bundle"
-        )
+    if [asset.get("name") for asset in manifest["assets"]] != [CLIENT_ARCHIVE]:
+        raise ValueError("Release requires exactly one Windows x86_64 client archive")
     for asset in manifest["assets"]:
         path = directory / asset["name"]
+        if asset.get("platforms") != list(TARGETS):
+            raise ValueError("Only Windows x86_64 may be packaged")
         if (
             path.name != asset["name"]
             or path.stat().st_size != asset["bytes"]
@@ -406,6 +423,14 @@ def verify_assets(directory, version, sha):
             raise ValueError("Release asset exceeds GitHub upload limit")
         with zipfile.ZipFile(path) as package:
             names = package.namelist()
+            if not names or any(name.split("/", 1)[0] != CLIENT_ROOT for name in names):
+                raise ValueError("Windows ZIP root must use the stable client directory")
+            if any(
+                len(parts) > 2 and parts[1] in {"bin", "runtime"} and parts[2] not in TARGETS
+                for name in names
+                if (parts := Path(name).parts)
+            ):
+                raise ValueError("Windows ZIP contains an unexpected platform")
             if any(
                 (
                     len(Path(name).parts) > 1
@@ -527,25 +552,16 @@ def release_notes(version, sha, base="", root=ROOT, repository=None):
 
 ## 安装包与平台
 
-| 安装包 | 适用平台 |
-| --- | --- |
-| `DBPulse-{version}-windows-x86_64.zip` | Windows x64 |
-| `DBPulse-{version}-linux-x86_64.zip` | Linux x64，glibc 2.28 及以上 |
-| `DBPulse-{version}-linux-arm64.zip` | Linux ARM64，glibc 2.28 及以上 |
-| `DBPulse-{version}-Windows-Linux-Portable.zip` | Windows x64、Linux x64 / ARM64 共用便携目录 |
+- 客户端仅提供 Windows x86_64。下载文件为 `{CLIENT_ARCHIVE}`，解压根目录为 `{CLIENT_ROOT}`。版本仍记录在发行标签、程序和包内清单。
+- [下载最新版 Windows 客户端](https://github.com/{repository}/releases/latest/download/{CLIENT_ARCHIVE})。下载后使用 `SHA256SUMS.txt` 校验。
 
 ## 安装与升级说明
 
-- Windows 双击 `start.bat`，Linux 执行 `bash start.sh`。
-- 首次安装账号 `admin`，密码 `admin123`。
-- 各平台包含 Java 运行时，共用 data、数据库密码密钥、台账、账号、任务、报告和自定义规则。
-- 升级前停止服务并备份整个原目录，保留 `data/` 与其中的密码密钥。
-- Windows 配置迁移至 Linux 时，停止软件后复制整个 Windows-Linux-Portable 目录，再执行 `bash start.sh`。
-- 下载后使用 `SHA256SUMS.txt` 校验文件。
-
-## 发布验证
-
-Windows x64、Linux x64 和 Linux ARM64 的运行时检查与 Windows 配置迁移验证全部通过后发布。
+- 首次安装解压到新目录，双击 `start.bat`。初始账号 `admin`，密码 `admin123`。
+- 已安装便携客户端请在原启动器内更新。首次过渡时，若旧版在线更新还按版本号匹配文件，请先停服并备份整个原目录，再手动下载并选择「离线更新」。程序在原目录替换，保留 `data/`、`data/.db_key` 和自定义规则。
+- 更新前会备份程序和运行数据。升级后健康检查失败时先停止新版服务，再恢复更新前状态。备份位置为 `backups/offline_update/`。
+- 旧独立安装版若提示包类型不匹配，请使用新便携目录的 `start.bat --portable-import "原安装目录"` 导入。先停止原服务，目标 `data/` 为空时再导入，原安装目录保留。
+- Windows 冻结程序、随包依赖和原目录更新的数据保留验证通过后发布。
 """
 
 
@@ -716,8 +732,7 @@ def stage_cleanup(version, sha, github=None):
     published = next((item for item in github.pages('releases') if item['tag_name'] == version), None)
     if not published or published['draft'] or MARKER not in published.get('body', '') or f'源提交为 `{sha}`' not in published.get('body', ''):
         raise ValueError('Staging cleanup requires a published release for this source')
-    expected = {f'DBPulse-{version}-{platform}.zip' for platform in (*TARGETS, 'Windows-Linux-Portable')}
-    expected.update({'release-manifest.json', 'SHA256SUMS.txt'})
+    expected = {CLIENT_ARCHIVE, 'release-manifest.json', 'SHA256SUMS.txt'}
     uploaded = {item['name'] for item in published.get('assets', [])
                 if item.get('state') == 'uploaded' and item.get('size', 0) > 0}
     if not expected <= uploaded:
@@ -748,9 +763,11 @@ def cleanup_artifacts(github=None, *, apply=False, current_run=None):
             continue
         assets = {asset['name'] for asset in release.get('assets', [])
                   if asset.get('state') == 'uploaded' and asset.get('size', 0) > 0}
-        expected = {f'DBPulse-{tag}-{platform}.zip' for platform in (*TARGETS, 'Windows-Linux-Portable')}
-        expected.update({'release-manifest.json', 'SHA256SUMS.txt'})
-        if not expected <= assets:
+        manifest_assets = {'release-manifest.json', 'SHA256SUMS.txt'}
+        current = {CLIENT_ARCHIVE}
+        legacy = {f'DBPulse-{tag}-{platform}.zip'
+                  for platform in (*LEGACY_TARGETS, 'Windows-Linux-Portable')}
+        if not manifest_assets <= assets or not (current <= assets or legacy <= assets):
             continue
         try:
             reference = github.request('git/ref/tags/' + tag)
@@ -776,8 +793,8 @@ def cleanup_artifacts(github=None, *, apply=False, current_run=None):
         tag = releases.get(run.get('head_sha'))
         if not tag or artifact.get('expired'):
             continue
-        names = {f'portable-component-{platform}' for platform in TARGETS}
-        names |= {f'transfer-verification-{platform}' for platform in TARGETS}
+        names = {f'portable-component-{platform}' for platform in LEGACY_TARGETS}
+        names |= {f'transfer-verification-{platform}' for platform in LEGACY_TARGETS}
         names |= {'windows-transfer-fixture', 'release-candidate-' + tag}
         if artifact['name'] not in names:
             continue
