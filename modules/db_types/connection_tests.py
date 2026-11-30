@@ -290,9 +290,10 @@ def test_sqlserver_connection(host,port,user,password,database='master',options=
 def test_gbase8a_connection(data):
     from modules.entrypoints.main_gbase8a import GBase8aInspector
     inspector=GBase8aInspector(data.get('host') or data.get('ip'),data['port'],data['user'],data['password'],data.get('database'),data)
-    ok,version=inspector.connect()
-    if inspector.conn:inspector.conn.close()
-    return ok,version
+    try:
+        return inspector.connect()
+    finally:
+        inspector.close()
 
 
 def test_sqlserver_jdbc_connection(host, port, user, password, database='master',

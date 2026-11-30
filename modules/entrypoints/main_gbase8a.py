@@ -4,6 +4,8 @@
 """GBase 8a uses the existing inspection engine, metric catalog and report renderer."""
 
 
+from contextlib import suppress
+
 from modules.inspection.engine import BaseInspectionEngine
 from modules.inspection import gbase_compat
 from modules.db_types.compatibility import connect_gbase8a
@@ -98,7 +100,7 @@ class GBase8aInspector(BaseInspectionEngine):
             self._update_capacity_metrics(item_name, data)
             return {'columns': columns, 'data': data, '_truncated': truncated}
         except Exception as error:
-            reason = 'GBase 8a 容量查询超过专项预算已跳过（不影响其他章节）：%s' % str(error)[:180]
+            reason = 'GBase 8a 容量查询未完成（不影响其他章节）：%s' % str(error)[:180]
             self.context.setdefault('_query_status', {})[item_name] = {
                 'status': 'not_applicable', 'reason': reason}
             self.context[item_name] = []
@@ -164,22 +166,52 @@ class GBase8aInspector(BaseInspectionEngine):
             }]
             return True,self._server_version
         except Exception as error:
-            if self.conn:
-                self.conn.close();self.conn=None
+            self.close()
             return False,str(redact(str(error).replace(self.password,'[REDACTED]') if self.password else str(error)))
 
+    def close(self):
+        conn, self.conn = self.conn, None
+        self.cursor = None
+        if conn is not None:
+            with suppress(Exception):
+                conn.close()
 
-def getData(ip,port,user,password,ssh_info=None,template_id=None,database=None,**kwargs):
-    inspector=GBase8aInspector(ip,port,user,password,database,ssh_info,template_id)
-    ok,_=inspector.connect()
-    if not ok:return None
+
+def getData(ip, port, user, password, ssh_info=None, template_id=None, database=None,
+            *, raise_on_error=False, **kwargs):
+    inspector = GBase8aInspector(ip, port, user, password, database, ssh_info, template_id)
+    ok, version = inspector.connect()
+    if not ok:
+        if raise_on_error:
+            raise RuntimeError(version)
+        return None
+
     class CompatWrapper:
         def __init__(self):
-            self.inspector=inspector
-            self.conn_db2=inspector.conn
-        def checkdb(self,sqlfile=''):
-            inspector.collect_data()
-            return inspector.context
-        def generate_report(self,output_file,inspector_name='Jack'):
-            return inspector.generate_report(output_file,inspector_name)
+            self.inspector = inspector
+            self.version = version
+
+        @property
+        def conn_db2(self):
+            return inspector.conn
+
+        def close(self):
+            inspector.close()
+
+        def checkdb(self, sqlfile=''):
+            try:
+                ok, message = inspector.collect_data()
+                if not ok:
+                    raise RuntimeError(message)
+                return inspector.context
+            except BaseException:
+                self.close()
+                raise
+
+        def generate_report(self, output_file, inspector_name='Jack'):
+            try:
+                return inspector.generate_report(output_file, inspector_name)
+            finally:
+                self.close()
+
     return CompatWrapper()

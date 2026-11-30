@@ -1715,7 +1715,7 @@ class MetricsCollector:
         isolated = (tunneled or db_type in JVM_METRICS_DB_TYPES
                     or self._jdbc_metrics_driver(inst, db_type))
         snapshot.update(available=False, latency_ms=None)
-        if not tunneled:
+        if not tunneled and db_type != 'gbase8a':
             host, port, _ = resolve_db_endpoint(inst)
             up, latency = self._tcp_probe(host, port)
             snapshot.update(available=bool(up), latency_ms=latency, latency_source='tcp_probe')
@@ -1733,8 +1733,12 @@ class MetricsCollector:
                 else:
                     snapshot['error'] = 'metrics subprocess returned nothing'
             else:
+                started = time.perf_counter()
                 conn = self._connect(inst)
                 if conn is not None:
+                    if db_type == 'gbase8a':
+                        snapshot.update(available=True, latency_source='db_connect',
+                                        latency_ms=round((time.perf_counter() - started) * 1000, 2))
                     metrics = self._collect_deep(db_type, conn)
                     snapshot.update(metrics)
                     self._compute_rates(inst_id, db_type, snapshot, metrics)

@@ -64,6 +64,7 @@ data/announcement.json
 data/announcement_cache.json
 data/announcement_cache.json.tmp
 data/tenants/
+/data/gbase8a_connection_backoff/
 drivers_bak/*
 commit_msg.txt
 docker_images/*
