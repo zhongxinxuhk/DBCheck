@@ -686,9 +686,14 @@ def test_release_transport_avoids_artifact_quota_and_preserves_publication_gates
     jobs = yaml.safe_load(consumer)['jobs']
     assert jobs['publish']['needs'] == ['checks', 'version', 'packages']
     assert jobs['packages']['permissions']['contents'] == 'write'
+    assert jobs['packages']['with']['verify_v17_upgrade'] is True
     native = yaml.safe_load(producer)['jobs']
     assert native['native']['needs'] == 'prepare'
     assert native['verify-transfer']['needs'] == ['assemble', 'windows-state']
+    legacy_step = next(step for step in native['verify-transfer']['steps']
+                       if '--baseline-archive' in step.get('run', ''))
+    assert legacy_step['if'] == 'inputs.verify_v17_upgrade'
+    assert '--baseline-archive DBPulse-v1.0.17-windows-x86_64.zip' in legacy_step['run']
     assert 'stage-cleanup' in jobs['publish']['steps'][-2]['run']
 
 

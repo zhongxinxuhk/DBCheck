@@ -8,6 +8,10 @@ on:
       version:
         type: string
         required: true
+      verify_v17_upgrade:
+        description: Verify the deployed v1.0.17 Windows client can upgrade in place
+        type: boolean
+        default: false
   workflow_dispatch:
     inputs:
       version:
@@ -156,6 +160,25 @@ jobs:
       - name: Apply the update in place and verify credentials without reconfiguration
         shell: bash
         run: python build/release_pipeline.py transfer-verify --archive "release-assets/DBPulse-Windows-x86_64.zip" --fixture transfer-fixture/windows-transfer-fixture.zip --platform '${{ matrix.platform }}' --output 'verification/${{ matrix.platform }}.json'
+      - name: Download and verify the published v1.0.17 Windows baseline
+        if: inputs.verify_v17_upgrade
+        shell: bash
+        run: |
+          baseline=DBPulse-v1.0.17-windows-x86_64.zip
+          gh release download v1.0.17 --repo "$GITHUB_REPOSITORY" --pattern "$baseline"
+          printf '%s  %s\n' a5eeedfd258522182cda5ec5a0e331a2ea6272ab47ececb718ccde20b56726ff "$baseline" | sha256sum --check
+      - name: Upgrade the published v1.0.17 installation in place
+        if: inputs.verify_v17_upgrade
+        shell: bash
+        run: |
+          python build/release_pipeline.py transfer-verify \
+            --archive release-assets/DBPulse-Windows-x86_64.zip \
+            --baseline-archive DBPulse-v1.0.17-windows-x86_64.zip \
+            --platform '${{ matrix.platform }}' --output verification/v1.0.17-upgrade.json
       - name: Record verified migration result
         shell: bash
-        run: cat 'verification/${{ matrix.platform }}.json' >> "$GITHUB_STEP_SUMMARY"
+        run: |
+          cat 'verification/${{ matrix.platform }}.json' >> "$GITHUB_STEP_SUMMARY"
+          if [ -f verification/v1.0.17-upgrade.json ]; then
+            cat verification/v1.0.17-upgrade.json >> "$GITHUB_STEP_SUMMARY"
+          fi
