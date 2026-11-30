@@ -75,6 +75,97 @@ REQUIRED_ASSETS = (
 )
 
 
+def _render_report_smoke_docx(output_path):
+    """Render a real MySQL inspection report with Chinese text, a table and logo.
+
+    This deliberately goes through the same fallback renderer used when a
+    database has no usable Word template. It catches missing packaged assets
+    (``docx/templates/default.docx``, the logo, lxml) that a plain ``Document()``
+    import check cannot detect.
+    """
+    from docx import Document
+    from modules.entrypoints.main_mysql import MySQLInspector
+
+    output = Path(output_path)
+    inspector = MySQLInspector(
+        "127.0.0.1", 3306, "package-check", "package-check", "mysql"
+    )
+    inspector._lang = "zh"
+    inspector.context = {
+        "report_time": "2026-01-01 00:00:00",
+        "health_status": "良好",
+        "_chapters": [
+            {
+                "chapter_number": 1,
+                "chapter_title_zh": "基础信息",
+                "queries": [
+                    {
+                        "key": "mysql_version",
+                        "query_name_zh": "版本信息",
+                        "query_description_zh": "数据库版本与字符集",
+                        "query_sql": (
+                            "SELECT VERSION() AS version, "
+                            "@@character_set_server AS character_set"
+                        ),
+                        "enabled": True,
+                    }
+                ],
+            }
+        ],
+        "mysql_version": [
+            {"version": "5.7.26-log", "character_set": "utf8mb4"}
+        ],
+        "_query_status": {"mysql_version": {"status": "collected"}},
+    }
+    result = inspector._fallback_render(str(output))
+    if result != "fallback" or not output.is_file() or output.stat().st_size < 1024:
+        raise RuntimeError(
+            "Packaged inspection report rendering failed: "
+            + (inspector.last_report_error or "no output file")
+        )
+
+    document = Document(str(output))
+    text = "\n".join(paragraph.text for paragraph in document.paragraphs)
+    if "数据库健康巡检报告" not in text:
+        raise RuntimeError("Packaged report is missing the Chinese cover title")
+    if "数据库版本与字符集" not in text:
+        raise RuntimeError("Packaged report is missing sidebar/query content")
+    if len(document.tables) < 2:
+        raise RuntimeError("Packaged report is missing its cover or data table")
+    if len(document.inline_shapes) < 1:
+        raise RuntimeError("Packaged report is missing the logo image")
+    return {
+        "bytes": output.stat().st_size,
+        "tables": len(document.tables),
+        "images": len(document.inline_shapes),
+    }
+
+
+def _render_report_smoke_pdf(docx_path, pdf_path):
+    """Convert the smoke-test DOCX to PDF with the packaged pure-Python path."""
+    from modules.web.pdf_export import convert_docx_to_pdf
+
+    pdf = Path(pdf_path)
+    ok, detail = convert_docx_to_pdf(str(docx_path), str(pdf))
+    if not ok or not pdf.is_file() or pdf.stat().st_size < 1024:
+        raise RuntimeError("Packaged report PDF conversion failed: " + str(detail))
+    from pypdf import PdfReader
+
+    pages = len(PdfReader(str(pdf)).pages)
+    if pages < 1:
+        raise RuntimeError("Packaged report PDF has no pages")
+    return {"bytes": pdf.stat().st_size, "pages": pages}
+
+
+def _package_report_smoke(root):
+    """Exercise the packaged DOCX renderer and its DOCX-to-PDF export."""
+    docx = root / "package-report-smoke.docx"
+    pdf = root / "package-report-smoke.pdf"
+    docx_details = _render_report_smoke_docx(docx)
+    pdf_details = _render_report_smoke_pdf(docx, pdf)
+    return {**docx_details, "pdf": pdf_details}
+
+
 def main():
     os.environ["DBCheck_NO_GEVENT_PATCH"] = "1"
     os.environ["DBPULSE_INSPECTION_WORKER"] = "1"
@@ -241,6 +332,7 @@ def main():
         composer.save(str(root / "merged.docx"))
         if len(Document(root / "merged.docx").paragraphs) != 2:
             raise RuntimeError("Overall report composition failed")
+        report_smoke = _package_report_smoke(root)
         from modules.user_management.models.db_manager import DBManager
         from modules.user_management.seed import init_seed_data
         from modules.user_management.utils.password import (
@@ -277,6 +369,9 @@ def main():
             "scheduled_query_limits": True,
             "scheduled_overall_inspection": True,
             "report_composition": True,
+            "report_render": True,
+            "report_pdf": True,
+            "report_smoke": report_smoke,
         }
         from modules.monitor.engine import get_monitor_engine
         from modules.monitor.screen_metrics import get_screen_collector

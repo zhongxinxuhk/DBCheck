@@ -50,15 +50,63 @@ class ReportFilenameTest(unittest.TestCase):
 
 
 class ReportFailureDetailTest(unittest.TestCase):
-    def test_generate_report_records_real_exception(self):
-        engine = BaseInspectionEngine('10.0.0.1', 1433, 'user', 'secret')
-        engine.db_type = 'sqlserver_jdbc'
+    def test_template_failure_is_a_warning_and_report_still_written(self):
+        engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')
+        engine.db_type = 'mysql'
         engine.context = {}
-        with patch.object(engine, '_load_word_template',
-                          side_effect=OSError(22, 'Invalid argument')):
-            self.assertIsNone(engine.generate_report('/tmp/dbcheck-nope.docx'))
-        self.assertIn('OSError', engine.last_report_error)
-        self.assertIn('Invalid argument', engine.last_report_error)
+
+        def write_base_report(output, name):
+            from docx import Document
+
+            document = Document()
+            document.add_paragraph('base report')
+            document.save(output)
+            return 'fallback'
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = os.path.join(temp, 'report.docx')
+            with patch.object(engine, '_load_word_template',
+                              side_effect=OSError(22, 'Invalid argument')), \
+                 patch.object(engine, '_render_context', side_effect=write_base_report), \
+                 patch.object(engine, '_append_chapters', return_value=True), \
+                 patch('modules.inspection.report_layout.format_inspection_report'), \
+                 patch('modules.service_management.report.sanitize_document',
+                       side_effect=lambda document, **kwargs: document):
+                result = engine.generate_report(output)
+            self.assertEqual(result, output)
+            self.assertTrue(os.path.exists(output))
+            self.assertEqual(engine.last_report_error, '')
+            self.assertTrue(any('模板' in item for item in engine._report_warnings))
+
+    def test_postprocess_failure_keeps_the_base_report(self):
+        engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')
+        engine.db_type = 'mysql'
+        engine.context = {}
+
+        def write_base_report(output, name):
+            from docx import Document
+
+            document = Document()
+            document.add_paragraph('base report')
+            document.save(output)
+            return 'fallback'
+
+        with tempfile.TemporaryDirectory() as temp:
+            output = os.path.join(temp, 'report.docx')
+            with patch.object(engine, '_load_word_template', return_value='fixture-template'), \
+                 patch.object(engine, '_render_context', side_effect=write_base_report), \
+                 patch.object(engine, '_append_chapters', return_value=True), \
+                 patch('modules.inspection.report_layout.format_inspection_report',
+                       side_effect=RuntimeError('fixture postprocess failure')):
+                result = engine.generate_report(output)
+            self.assertEqual(result, output)
+            self.assertTrue(os.path.exists(output))
+            self.assertEqual(engine.last_report_error, '')
+            self.assertTrue(any('后处理' in item for item in engine._report_warnings))
+            self.assertFalse(os.path.exists(output + '.postprocess.tmp'))
+            from docx import Document
+
+            self.assertEqual(Document(output).paragraphs[0].text, 'base report')
 
     def test_successful_start_resets_previous_failure(self):
         engine = BaseInspectionEngine('10.0.0.1', 1433, 'user', 'secret')
@@ -82,6 +130,49 @@ class ReportFailureDetailTest(unittest.TestCase):
         self.assertFalse(result)
         self.assertIn('动态渲染失败', engine.last_report_error)
         self.assertIn('fixture render failure', engine.last_report_error)
+
+    def test_logo_failure_does_not_abort_render(self):
+        engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')
+        engine.db_type = 'mysql'
+        engine.context = {}
+        with tempfile.TemporaryDirectory() as temp, \
+             patch('modules.inspection.report_insights.build_rule_index',
+                   return_value=({}, {})), \
+             patch('docx.text.run.Run.add_picture',
+                   side_effect=OSError('fixture logo failure')):
+            output = os.path.join(temp, 'report.docx')
+            result = engine._fallback_render(output)
+            self.assertEqual(result, 'fallback')
+            self.assertTrue(os.path.exists(output))
+        self.assertTrue(any('Logo' in item for item in engine._report_warnings))
+
+    def test_missing_logo_warns_but_does_not_abort_render(self):
+        engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')
+        engine.db_type = 'mysql'
+        engine.context = {}
+        with tempfile.TemporaryDirectory() as temp, \
+             patch('modules.inspection.report_insights.build_rule_index',
+                   return_value=({}, {})), \
+             patch('modules.core.paths.LOGO_PATH',
+                   new=os.path.join(temp, 'missing-logo.png')):
+            output = os.path.join(temp, 'report.docx')
+            result = engine._fallback_render(output)
+            self.assertEqual(result, 'fallback')
+            self.assertTrue(os.path.exists(output))
+        self.assertTrue(any('Logo' in item for item in engine._report_warnings))
+
+    def test_rule_index_failure_does_not_abort_render(self):
+        engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')
+        engine.db_type = 'mysql'
+        engine.context = {}
+        with tempfile.TemporaryDirectory() as temp, \
+             patch('modules.inspection.report_insights.build_rule_index',
+                   side_effect=RuntimeError('fixture rule index failure')):
+            output = os.path.join(temp, 'report.docx')
+            result = engine._fallback_render(output)
+            self.assertEqual(result, 'fallback')
+            self.assertTrue(os.path.exists(output))
+        self.assertTrue(any('规则索引' in item for item in engine._report_warnings))
 
     def test_generate_report_surfaces_inner_render_failure(self):
         engine = BaseInspectionEngine('10.0.0.1', 3306, 'user', 'secret')

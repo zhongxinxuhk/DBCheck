@@ -681,6 +681,9 @@ class BaseInspectionEngine:
         self.template_file = None
         self._safe_errors = []  # 记录安全跳过的章节及原因
         self._query_errors = {}  # {q_key: 友好错误描述}，渲染时使用
+        # 报告链路中可降级的失败（模板、logo、规则索引、后处理）。只提示，
+        # 不阻断已经生成的基础报告。
+        self._report_warnings = []
         
         try:
             from i18n import get_lang, t as _t
@@ -1439,6 +1442,7 @@ class BaseInspectionEngine:
         # 最近一次报告生成失败原因。Web 层在返回空值时读取该字段，把真实异常
         # 带进任务错误信息与巡检日志；否则只剩一句「生成报告文件失败」。
         self.last_report_error = ''
+        self._report_warnings = []
         from modules.core.data_security import redact
         self.context = redact(self.context, mask_identity=True, preserve_network=True)
         # ── 内存监控（防止 Docker OOM）────────────────────
@@ -1455,8 +1459,13 @@ class BaseInspectionEngine:
                 print(f"[Report] 内存监控初始化失败: {e}")
         
         try:
-            # 1. 加载 Word 模板（根据 db_type）
-            self.template_file = self._load_word_template(inspector_name)
+            # 1. 加载 Word 模板（根据 db_type）。模板只用于封面/兼容旧路径，
+            # 加载失败不应阻断后续的无模板渲染。
+            try:
+                self.template_file = self._load_word_template(inspector_name)
+            except Exception as e:
+                self.template_file = None
+                self._warn_report("加载报告模板", e)
             
             # 2. 渲染上下文
             success = self._render_context(output_file, inspector_name)
@@ -1482,15 +1491,28 @@ class BaseInspectionEngine:
                     f"[generate_report] 报告文件未生成: {output_file} "
                     f"(success={success}, template={getattr(self, 'template_file', 'N/A')})"
                 ))
-            from docx import Document
-            from modules.service_management.report import sanitize_document
-            from modules.inspection.analyzer import collect_issues
-            from modules.inspection.report_layout import format_inspection_report
+            # 后处理只做增强；失败时保留已经落盘的基础报告。先写临时文件再
+            # 原子替换，避免 python-docx 写到一半失败把原报告截断。
+            processed_file = f"{output_file}.postprocess.tmp"
+            try:
+                from docx import Document
+                from modules.service_management.report import sanitize_document
+                from modules.inspection.analyzer import collect_issues
+                from modules.inspection.report_layout import format_inspection_report
 
-            doc = Document(output_file)
-            format_inspection_report(doc, self.db_type, self.context,
-                                     collect_issues(self.db_type, self.context), self._lang)
-            sanitize_document(doc, preserve_network=True).save(output_file)
+                doc = Document(output_file)
+                format_inspection_report(
+                    doc, self.db_type, self.context,
+                    collect_issues(self.db_type, self.context), self._lang)
+                sanitize_document(doc, preserve_network=True).save(processed_file)
+                os.replace(processed_file, output_file)
+            except Exception as e:
+                try:
+                    if os.path.exists(processed_file):
+                        os.remove(processed_file)
+                except OSError:
+                    pass
+                self._warn_report("报告后处理", e)
             return output_file
         except MemoryError as e:
             self.last_report_error = f'MemoryError: {e}（建议减少巡检范围或增加内存限制）'
@@ -1510,6 +1532,19 @@ class BaseInspectionEngine:
             print(f"[ERROR] template_file: {getattr(self, 'template_file', 'N/A')}")
             print(f"[ERROR] context keys: {list(self.context.keys()) if hasattr(self, 'context') else 'N/A'}")
             return None
+
+    def _warn_report(self, stage, error):
+        """记录报告链路中可降级的失败，供巡检日志和回归测试读取。"""
+        detail = f"{type(error).__name__}: {error}"
+        if len(detail) > 300:
+            detail = detail[:300] + "…"
+        message = f"{stage}失败，已跳过：{detail}"
+        warnings = getattr(self, '_report_warnings', None)
+        if warnings is None:
+            warnings = []
+            self._report_warnings = warnings
+        warnings.append(message)
+        print(f"[WARN] {message}")
 
     def _report_failure_message(self, message, limit=800):
         """把渲染层记录的真实异常附到外层失败信息，避免原因被覆盖。
@@ -2172,10 +2207,15 @@ class BaseInspectionEngine:
         # Logo
         logo_path = str(paths.LOGO_PATH)
         if os.path.exists(logo_path):
-            logo_para = doc.add_paragraph()
-            logo_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-            logo_run = logo_para.add_run()
-            logo_run.add_picture(logo_path, width=Cm(3.5))
+            try:
+                logo_para = doc.add_paragraph()
+                logo_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                logo_run = logo_para.add_run()
+                logo_run.add_picture(logo_path, width=Cm(3.5))
+            except Exception as e:
+                self._warn_report("写入模板 Logo", e)
+        else:
+            self._warn_report("写入模板 Logo", FileNotFoundError(logo_path))
         
         # 主标题（中文）
         title_para = doc.add_paragraph()
@@ -3090,10 +3130,15 @@ class BaseInspectionEngine:
             from docx.oxml.ns import qn
             from docx.oxml import parse_xml
             
-            from modules.inspection.report_insights import build_rule_index
             from modules.inspection.report_layout import metric_reading
 
-            rule_index, _ = build_rule_index(self.db_type, self.context)
+            # 规则索引只影响指标解读；构建失败时退化为空索引，报告仍然生成。
+            try:
+                from modules.inspection.report_insights import build_rule_index
+                rule_index, _ = build_rule_index(self.db_type, self.context)
+            except Exception as e:
+                rule_index = {}
+                self._warn_report("构建报告规则索引", e)
             query_status = self.context.get('_query_status') or {}
             doc = Document()
             
@@ -3210,10 +3255,15 @@ class BaseInspectionEngine:
             # ── 封面 ────────────────────────────────────────
             logo_path = str(paths.LOGO_PATH)
             if os.path.exists(logo_path):
-                logo_para = doc.add_paragraph()
-                logo_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
-                logo_run = logo_para.add_run()
-                logo_run.add_picture(logo_path, width=Cm(3.5))
+                try:
+                    logo_para = doc.add_paragraph()
+                    logo_para.alignment = WD_ALIGN_PARAGRAPH.CENTER
+                    logo_run = logo_para.add_run()
+                    logo_run.add_picture(logo_path, width=Cm(3.5))
+                except Exception as e:
+                    self._warn_report("写入报告 Logo", e)
+            else:
+                self._warn_report("写入报告 Logo", FileNotFoundError(logo_path))
             
             # 封面标题（根据语言）
             is_zh = self._lang == 'zh'
