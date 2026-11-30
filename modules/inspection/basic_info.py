@@ -325,15 +325,15 @@ def _mysql(cursor, db_type='mysql'):
         or _first(_try(cursor, 'SELECT @@hostname AS v'), 'v')
     cs = _try(cursor, "SHOW VARIABLES LIKE 'character_set_server'") or []
     out['charset'] = _first(cs, 'Value', 'value')
-    size = _try(cursor, (
-        'SELECT ROUND(SUM(COALESCE(data_length,0)+COALESCE(index_length,0))'
-        '/1024/1024/1024, 2) AS g FROM information_schema.tables'))
-    out['db_size'] = _gb(_first(size, 'g'))
     if db_type == 'gbase8a':
         nodes = _try(cursor, 'SHOW GCLUSTER NODES')
         if nodes:
             out['cluster_attrs'] = 'GBase 8a（本次可见 %d 节点）' % len(nodes)
         return out
+    size = _try(cursor, (
+        'SELECT ROUND(SUM(COALESCE(data_length,0)+COALESCE(index_length,0))'
+        '/1024/1024/1024, 2) AS g FROM information_schema.tables'))
+    out['db_size'] = _gb(_first(size, 'g'))
     binlog = _try(cursor, "SHOW VARIABLES LIKE 'log_bin'") or []
     base = _try(cursor, "SHOW VARIABLES LIKE 'log_bin_basename'") or []
     log_bin = str(_first(binlog, 'Value', 'value') or '').upper()

@@ -173,7 +173,7 @@ def test_stage_pins_jdbc_drivers_and_rejects_missing_or_modified_input(tmp_path)
     (root / "build/portable").mkdir(parents=True)
     for name in ("start.sh", "start.bat"):
         (root / "build/portable" / name).write_text("fixture")
-    for name in ("LICENSE", "NOTICE"):
+    for name in ("LICENSE", "NOTICE", "LICENSE-PolyForm-Noncommercial-1.0.0", "LICENSE-COMMERCIAL.md"):
         (root / name).write_text("fixture")
     driver_dir = root / "drivers/gbase8a/legacy"
     with zipfile.ZipFile(driver_dir / "invalid.jar", "w") as archive:
@@ -192,6 +192,8 @@ def test_stage_pins_jdbc_drivers_and_rejects_missing_or_modified_input(tmp_path)
     staged = tmp_path / "staged"
     with patch.object(bundle, "ROOT", root):
         bundle.stage_resources(staged, ["windows-x86_64"])
+        assert (staged / "LICENSE-PolyForm-Noncommercial-1.0.0").is_file()
+        assert (staged / "LICENSE-COMMERCIAL.md").is_file()
         assert list((staged / "drivers").rglob("*.jar")) == [staged / "drivers" / relative]
         (staged / "drivers" / relative).write_bytes(b"modified")
         with pytest.raises(ValueError, match="Missing or modified JDBC driver"):

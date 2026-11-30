@@ -275,7 +275,9 @@ def stage_resources(destination, required_platforms=None):
         + "\n",
         encoding="utf-8",
     )
-    for name in ("LICENSE", "NOTICE"):
+    for name in (
+        "LICENSE", "NOTICE", "LICENSE-PolyForm-Noncommercial-1.0.0", "LICENSE-COMMERCIAL.md",
+    ):
         shutil.copy2(ROOT / name, destination / name)
     if any(platform.startswith("linux-") for platform in required_platforms):
         shutil.copy2(ROOT / "build/portable/start.sh", destination / "start.sh")

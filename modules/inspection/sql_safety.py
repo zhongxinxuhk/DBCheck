@@ -103,6 +103,73 @@ def metadata_sources(sql):
     return sources, ctes
 
 
+GBASE8A_CATALOG_SCOPE_REQUIRED = (
+    "GBase 8a 表目录查询需限定一个业务库（TABLE_SCHEMA = '库名'），本次未采集"
+)
+_GBASE8A_CATALOGS = frozenset({'TABLES', 'STATISTICS', 'CLUSTER_TABLES', 'CLUSTER_TABLE_SEGMENTS'})
+_GBASE8A_SYSTEM_CATALOGS = frozenset({'information_schema', 'gbase', 'gclusterdb', 'gctmpdb', 'performance_schema', 'mysql', 'sys'})
+_GBASE8A_CATALOG_FROM = re.compile(
+    r"\bFROM\s+`?information_schema`?\s*\.\s*`?(?:TABLES|STATISTICS|CLUSTER_TABLES|CLUSTER_TABLE_SEGMENTS)\b`?"
+    r"(?:\s+(?:AS\s+)?(?P<alias>(?!(?:WHERE|GROUP|ORDER|LIMIT)\b)[A-Z_][A-Z0-9_]*))?"
+    r"(?=\s*(?:WHERE\b|GROUP\b|ORDER\b|LIMIT\b|$))", re.I,
+)
+_GBASE8A_SCHEMA = r"[A-Za-z0-9_$]{1,64}"
+
+
+def _gbase8a_catalog(sql):
+    sources, _ = metadata_sources(sql)
+    return [
+        source for source in sources
+        if source.removeprefix('INFORMATION_SCHEMA.') in _GBASE8A_CATALOGS
+    ]
+
+
+def _gbase8a_simple_catalog(sql):
+    text = strip_sql_comments(sql).strip().rstrip(';')
+    plain = _plain(text)
+    if (len(re.findall(r'\bSELECT\b', plain)) != 1
+            or re.search(r'\b(?:OR|XOR|UNION|INTERSECT|EXCEPT|JOIN|HAVING|WITH)\b|\|\|', plain)):
+        return None, None
+    match = _GBASE8A_CATALOG_FROM.search(text)
+    if match is None or len(metadata_sources(text)[0]) != 1:
+        return None, None
+    return text, match
+
+
+def gbase8a_catalog_scope_error(sql):
+    if not _gbase8a_catalog(sql):
+        return None
+    text, source = _gbase8a_simple_catalog(sql)
+    if source is not None:
+        column = r'`?TABLE_SCHEMA`?'
+        if source['alias']:
+            column = '(?:' + re.escape(source['alias']) + r'\s*\.\s*)?' + column
+        scope = re.match(
+            r"\s*WHERE\s+" + column + r"\s*=\s*'(" + _GBASE8A_SCHEMA + r")'"
+            r"(?=\s*(?:AND\b|GROUP\b|ORDER\b|LIMIT\b|$))",
+            text[source.end():], re.I,
+        )
+        if scope and scope[1].lower() not in _GBASE8A_SYSTEM_CATALOGS:
+            return None
+    return GBASE8A_CATALOG_SCOPE_REQUIRED
+
+
+def scope_gbase8a_catalog_query(sql, schema):
+    """Apply an explicit instance schema to simple, unscoped catalog SQL."""
+    if (not re.fullmatch(_GBASE8A_SCHEMA, schema or '')
+            or schema.lower() in _GBASE8A_SYSTEM_CATALOGS
+            or not gbase8a_catalog_scope_error(sql)):
+        return sql
+    text, source = _gbase8a_simple_catalog(sql)
+    if source is None:
+        return sql
+    column = (source['alias'] + '.' if source['alias'] else '') + 'TABLE_SCHEMA'
+    tail = text[source.end():].lstrip()
+    if re.match(r'WHERE\b', tail, re.I):
+        tail = 'AND ' + tail[5:].lstrip()
+    return text[:source.end()] + f" WHERE {column} = '{schema}'" + (' ' + tail if tail else '')
+
+
 def assert_inspection_sql(sql, *, metadata_only=True):
     assert_readonly_sql(sql)
     text = _plain(sql)
@@ -229,6 +296,10 @@ class InspectionCursor:
             raise TimeoutError("本连接前一条巡检查询已超时，停止后续查询以避免持续施压")
         try:
             assert_inspection_sql(sql, metadata_only=self.connection.metadata_only)
+            if self.connection.kind in {'gbase8a', 'gbase8a_mpp'}:
+                reason = gbase8a_catalog_scope_error(sql)
+                if reason:
+                    raise UnsafeInspectionSQL(reason)
         except ValueError as error:
             self.connection.warn("巡检SQL已跳过：" + str(error))
             raise

@@ -47,7 +47,7 @@ class DetectionRegressionTests(unittest.TestCase):
         connection.cursor().execute('SELECT VERSION() AS version')
         sql = cursor.execute.call_args.args[0]
         self.assertNotIn('DBPULSE_BOUNDED', sql)
-        connection.cursor().execute('SELECT * FROM information_schema.TABLES')
+        connection.cursor().execute("SELECT * FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'biz'")
         self.assertIn('DBPULSE_BOUNDED', cursor.execute.call_args.args[0])
 
     def test_baseline_issues_are_kept_when_auto_analyze_exists(self):
