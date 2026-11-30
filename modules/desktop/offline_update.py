@@ -11,12 +11,17 @@ The updater deliberately accepts only complete Windows distributions:
   ``bin/windows-x86_64/``.
 
 Runtime data (``data/``) is never part of an update package and is never
-replaced.  Program files are moved aside before the new files are installed, so
-a failed copy, failed start or failed health check can be rolled back to the
-exact previous installation.  A running ``DBPulse.exe`` cannot overwrite
-itself on Windows.  The package's new ``dbcheck.exe`` is therefore launched
-from the staging directory as a detached helper after the launcher exits; it
-replaces the files and restarts the new launcher.
+replaced.  Legacy runtime data left in the old program directory (for example
+``bin/windows-x86_64/_internal/data``) is merged into the active ``data/``
+directory after the service stops.  Missing files are copied; a legacy file
+that still exists in the active directory is left untouched and preserved under
+the update backup for manual review.  Program files are moved aside before the
+new files are installed, so a failed copy, failed start or failed health check
+can be rolled back to the exact previous installation.  A running
+``DBPulse.exe`` cannot overwrite itself on Windows.  The package's new
+``dbcheck.exe`` is therefore launched from the staging directory as a detached
+helper after the launcher exits; it replaces the files and restarts the new
+launcher.
 """
 
 from __future__ import annotations
@@ -118,6 +123,12 @@ def _hash(path: Path) -> str:
         for block in iter(lambda: source.read(1024 * 1024), b""):
             value.update(block)
     return value.hexdigest()
+
+
+def _is_link(path: Path) -> bool:
+    return path.is_symlink() or bool(
+        getattr(path, "is_junction", lambda: False)()
+    )
 
 
 def _read_json(path: Path) -> dict:
@@ -549,7 +560,7 @@ class OfflineUpdate:
             raise OfflineUpdateError("未找到所选的离线更新包")
         if source.suffix.lower() != ".zip":
             raise OfflineUpdateError("离线更新包必须是 ZIP 文件")
-        self._check_legacy_data()
+        self._warn_legacy_data(notify)
         self.backups.mkdir(parents=True, exist_ok=True)
         stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
         stage = self.backups / (
@@ -602,21 +613,185 @@ class OfflineUpdate:
             shutil.rmtree(stage, ignore_errors=True)
             raise
 
-    def _check_legacy_data(self):
-        internal_paths = {self.installation / "_internal", self.root / "_internal"}
-        for internal in internal_paths:
-            legacy_data = internal / "data"
-            if legacy_data.is_dir() and any(legacy_data.iterdir()):
+    def _legacy_data_directories(self) -> list[Path]:
+        """Return populated runtime data directories left by older layouts."""
+        official = self.data_root / "data"
+        try:
+            official_key = os.path.normcase(str(official.resolve()))
+        except OSError:
+            official_key = os.path.normcase(str(official.absolute()))
+        candidates = (
+            self.installation / "_internal" / "data",
+            self.root / "_internal" / "data",
+            self.root / "bin" / PLATFORM / "_internal" / "data",
+            self.root / "bin" / PLATFORM / "data",
+            self.root / "runtime" / PLATFORM / "data",
+            self.installation / "data",
+        )
+        found: list[Path] = []
+        seen: set[str] = set()
+        for path in candidates:
+            if _is_link(path):
                 raise OfflineUpdateError(
-                    f"检测到旧版程序目录仍有数据：{legacy_data}。"
-                    "请备份旧安装并将数据迁移到正式 data 目录后再更新。"
+                    "旧版数据目录是链接，无法安全迁移：" + str(path)
                 )
+            try:
+                key = os.path.normcase(str(path.resolve()))
+            except OSError:
+                key = os.path.normcase(str(path.absolute()))
+            if key == official_key or key in seen:
+                continue
+            seen.add(key)
+            try:
+                if path.is_dir() and any(path.iterdir()):
+                    found.append(path)
+            except OSError as error:
+                raise OfflineUpdateError(
+                    "无法读取旧版数据目录：" + str(path) + "（" + str(error) + "）"
+                ) from error
+        return found
+
+    @staticmethod
+    def _legacy_label(source: Path, root: Path) -> str:
+        try:
+            relative = source.relative_to(root)
+        except ValueError:
+            relative = Path(source.name)
+        return "__".join(part for part in relative.parts if part) or source.name
+
+    def _legacy_internal_files(self) -> list[Path]:
+        """Return legacy key/config files stored beside the program files."""
+        roots = [
+            self.root,
+            self.installation,
+            self.root / "_internal",
+            self.installation / "_internal",
+            self.root / "bin" / PLATFORM,
+            self.root / "bin" / PLATFORM / "_internal",
+            self.root / "runtime" / PLATFORM,
+        ]
+        files: list[Path] = []
+        seen: set[str] = set()
+        for directory in roots:
             for name in (".db_key", "dbc_config.json"):
-                if (internal / name).is_file() and not (self.data_root / "data" / name).is_file():
+                path = directory / name
+                if _is_link(path):
                     raise OfflineUpdateError(
-                        f"检测到尚未迁移的旧版运行文件：{internal / name}。"
-                        "请备份旧安装并完成数据迁移后再更新。"
+                        "旧版运行文件是链接，无法安全迁移：" + str(path)
                     )
+                if not path.is_file():
+                    continue
+                try:
+                    key = os.path.normcase(str(path.resolve()))
+                except OSError:
+                    key = os.path.normcase(str(path.absolute()))
+                if key in seen:
+                    continue
+                seen.add(key)
+                files.append(path)
+        return files
+
+    def _warn_legacy_data(self, notify) -> None:
+        if self._legacy_data_directories() or self._legacy_internal_files():
+            notify(
+                "检测到旧版数据目录，停止服务后将自动迁移到 "
+                + str(self.data_root / "data")
+            )
+
+    @staticmethod
+    def _copy_legacy_file(source: Path, target: Path, archive: Path, stats: dict) -> None:
+        if _is_link(target):
+            raise OfflineUpdateError("运行数据包含链接，无法迁移旧版文件：" + str(target))
+        if target.exists():
+            if target.is_file() and source.stat().st_size == target.stat().st_size:
+                if _hash(source) == _hash(target):
+                    stats["skipped"] += 1
+                    return
+            archive.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, archive)
+            stats["archived"] += 1
+            return
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, target)
+        stats["copied"] += 1
+
+    def _migrate_legacy_data(self, backup: Path, notify) -> dict:
+        """Merge legacy runtime state into the active ``data/`` directory.
+
+        The active data directory always wins: missing files are restored from
+        the old location, while same-named files that differ are copied to the
+        update backup instead of overwriting current accounts, keys or history.
+        """
+        directories = self._legacy_data_directories()
+        files = self._legacy_internal_files()
+        if not directories and not files:
+            return {}
+        target = self.data_root / "data"
+        target.mkdir(parents=True, exist_ok=True)
+        archive_root = backup / "legacy-data"
+        stats = {"sources": [], "copied": 0, "archived": 0, "skipped": 0}
+        for source in directories:
+            stats["sources"].append(str(source))
+            label = self._legacy_label(source, self.root)
+            for current, folders, names in os.walk(source, followlinks=False):
+                current_path = Path(current)
+                for name in folders:
+                    candidate = current_path / name
+                    if _is_link(candidate):
+                        raise OfflineUpdateError(
+                            "旧版数据包含链接，无法安全迁移：" + str(candidate)
+                        )
+                for name in names:
+                    candidate = current_path / name
+                    if _is_link(candidate):
+                        raise OfflineUpdateError(
+                            "旧版数据包含链接，无法安全迁移：" + str(candidate)
+                        )
+                    relative = candidate.relative_to(source)
+                    if relative.as_posix() in {
+                        ".dbcheck.lock",
+                        "desktop_process.json",
+                    }:
+                        continue
+                    self._copy_legacy_file(
+                        candidate,
+                        target / relative,
+                        archive_root / label / relative,
+                        stats,
+                    )
+        for source in files:
+            if str(source) not in stats["sources"]:
+                stats["sources"].append(str(source))
+            label = self._legacy_label(source.parent, self.root)
+            self._copy_legacy_file(
+                source,
+                target / source.name,
+                archive_root / label / source.name,
+                stats,
+            )
+        if stats["sources"]:
+            try:
+                _write_json(archive_root / "migration.json", stats)
+            except OSError:
+                pass
+        if stats["copied"] or stats["archived"]:
+            notify(
+                "旧版数据迁移完成：复制 "
+                + str(stats["copied"])
+                + " 个文件到 "
+                + str(target)
+                + (
+                    "，"
+                    + str(stats["archived"])
+                    + " 个同名文件已保留在 "
+                    + str(archive_root)
+                    if stats["archived"]
+                    else ""
+                )
+            )
+        else:
+            notify("旧版数据目录中的文件已存在于 data/，无需迁移")
+        return stats
 
     def _snapshot_runtime_data(self, backup):
         data = self.data_root / "data"
@@ -1031,8 +1206,11 @@ class OfflineUpdate:
                     raise OfflineUpdateError("后台服务未能停止，已取消更新")
             transaction["state"] = "backing_up"
             _write_json(transaction_path, transaction)
-            self._check_legacy_data()
-            notify("正在备份运行数据和当前程序文件…")
+            notify("正在迁移旧版数据并备份当前运行数据…")
+            legacy_data = self._migrate_legacy_data(prepared.backup, notify)
+            if legacy_data:
+                transaction["legacy_data"] = legacy_data
+                _write_json(transaction_path, transaction)
             data_snapshot = self._snapshot_runtime_data(prepared.backup)
             snapshot = self._snapshot_rules(prepared.backup)
             for target in plan:
@@ -1347,8 +1525,11 @@ def run_update_helper(transaction_path, progress=None) -> dict:
     try:
         transaction["state"] = "backing_up"
         _write_json(transaction_file, transaction)
-        updater._check_legacy_data()
-        notify("正在备份运行数据和当前程序文件…")
+        notify("正在迁移旧版数据并备份当前运行数据…")
+        legacy_data = updater._migrate_legacy_data(backup, notify)
+        if legacy_data:
+            transaction["legacy_data"] = legacy_data
+            _write_json(transaction_file, transaction)
         data_snapshot = updater._snapshot_runtime_data(backup)
         snapshot = updater._snapshot_rules(backup)
         for target in plan:

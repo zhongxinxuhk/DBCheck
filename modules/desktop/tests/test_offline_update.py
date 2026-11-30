@@ -336,13 +336,135 @@ def test_standalone_update_preserves_data_and_user_rules(tmp_path):
     assert not prepared.stage.exists()
 
 
-def test_update_refuses_legacy_credentials_outside_data(tmp_path):
+def test_update_migrates_legacy_credentials_outside_data(tmp_path):
     installation = standalone_installation(tmp_path)
     legacy_key = installation / "_internal/.db_key"
     legacy_key.write_bytes(b"legacy key")
-    with pytest.raises(OfflineUpdateError, match="尚未迁移"):
-        OfflineUpdate(installation).prepare(standalone_package(tmp_path))
-    assert legacy_key.read_bytes() == b"legacy key"
+    updater = OfflineUpdate(installation)
+    prepared = updater.prepare(standalone_package(tmp_path))
+    try:
+        assert legacy_key.read_bytes() == b"legacy key"
+        assert not (installation / "data/.db_key").exists()
+        updater.apply(prepared)
+        assert (installation / "data/.db_key").read_bytes() == b"legacy key"
+        assert not legacy_key.exists()
+        record = json.loads(
+            (prepared.backup / "legacy-data/migration.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert record["copied"] == 1
+    finally:
+        prepared.cleanup()
+
+
+def test_update_keeps_active_key_when_legacy_key_differs(tmp_path):
+    installation = standalone_installation(tmp_path)
+    active_key = installation / "data/.db_key"
+    active_key.write_bytes(b"active key")
+    legacy_key = installation / "_internal/.db_key"
+    legacy_key.write_bytes(b"legacy key")
+    updater = OfflineUpdate(installation)
+    prepared = updater.prepare(standalone_package(tmp_path))
+    try:
+        updater.apply(prepared)
+    finally:
+        prepared.cleanup()
+
+    assert active_key.read_bytes() == b"active key"
+    assert (
+        prepared.backup / "legacy-data/_internal/.db_key"
+    ).read_bytes() == b"legacy key"
+    record = json.loads(
+        (prepared.backup / "legacy-data/migration.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert record["archived"] == 1
+
+
+def test_portable_update_migrates_legacy_component_data(tmp_path):
+    installation = portable_installation(tmp_path)
+    legacy = installation / "bin/windows-x86_64/_internal/data"
+    write_tree(
+        legacy,
+        {
+            ".db_key": b"legacy key",
+            "um_rbac.db": b"legacy users",
+            "reports/inspection.html": "legacy report",
+            "desktop_process.json": "{\"pid\": 1}",
+        },
+    )
+    updater = OfflineUpdate(installation / "bin/windows-x86_64")
+    prepared = updater.prepare(portable_package(tmp_path))
+    try:
+        assert not (installation / "data/.db_key").exists()
+        updater.apply(prepared)
+        data = installation / "data"
+        assert (data / ".db_key").read_bytes() == b"legacy key"
+        assert (data / "um_rbac.db").read_bytes() == b"legacy users"
+        assert (data / "reports/inspection.html").read_text() == "legacy report"
+        assert (data / "secret.txt").read_text() == "keep this"
+        assert not (data / "desktop_process.json").exists()
+        assert not legacy.exists()
+        record = json.loads(
+            (prepared.backup / "legacy-data/migration.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert record["copied"] == 3
+    finally:
+        prepared.cleanup()
+
+
+def test_portable_update_restores_legacy_data_when_active_data_is_absent(tmp_path):
+    installation = portable_installation(tmp_path)
+    (installation / "data").rename(tmp_path / "inactive-data")
+    legacy = installation / "bin/windows-x86_64/_internal/data"
+    write_tree(
+        legacy,
+        {
+            ".db_key": b"legacy key",
+            "um_rbac.db": b"legacy users",
+        },
+    )
+    updater = OfflineUpdate(installation / "bin/windows-x86_64")
+    prepared = updater.prepare(portable_package(tmp_path))
+    try:
+        updater.apply(prepared)
+    finally:
+        prepared.cleanup()
+
+    assert (installation / "data/.db_key").read_bytes() == b"legacy key"
+    assert (installation / "data/um_rbac.db").read_bytes() == b"legacy users"
+
+
+def test_portable_update_archives_conflicting_legacy_file(tmp_path):
+    installation = portable_installation(tmp_path)
+    active = installation / "data/um_rbac.db"
+    active.write_bytes(b"active users")
+    legacy = installation / "bin/windows-x86_64/_internal/data/um_rbac.db"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"legacy users")
+    updater = OfflineUpdate(installation / "bin/windows-x86_64")
+    prepared = updater.prepare(portable_package(tmp_path))
+    try:
+        updater.apply(prepared)
+    finally:
+        prepared.cleanup()
+
+    assert active.read_bytes() == b"active users"
+    archived = (
+        prepared.backup
+        / "legacy-data/bin__windows-x86_64___internal__data/um_rbac.db"
+    )
+    assert archived.read_bytes() == b"legacy users"
+    record = json.loads(
+        (prepared.backup / "legacy-data/migration.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    assert record["archived"] == 1
 
 
 def test_portable_update_preserves_shared_user_rules_and_marker(tmp_path):
@@ -478,6 +600,9 @@ def test_handoff_writes_transaction_and_starts_staged_helper(tmp_path, monkeypat
 @pytest.mark.parametrize("journal_locked", [False, True])
 def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch, journal_locked):
     installation = standalone_installation(tmp_path)
+    legacy = installation / "_internal/data/um_rbac.db"
+    legacy.parent.mkdir(parents=True)
+    legacy.write_bytes(b"legacy users")
     updater = OfflineUpdate(installation)
     prepared = updater.prepare(standalone_package(tmp_path))
     monkeypatch.setattr(updater, "_launcher_locked", lambda: True)
@@ -553,6 +678,7 @@ def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch
     assert result["version"] == "v1.0.7"
     assert (installation / "dbcheck.exe").read_bytes() == pe_bytes("new-dbcheck")
     assert data_path.read_text() == "new backend migration"
+    assert (installation / "data/um_rbac.db").read_bytes() == b"legacy users"
     assert (prepared.backup / "previous-data/secret.txt").read_text() == "keep this"
     assert (
         installation / "_internal/modules/pro/rules/custom/user.yaml"
@@ -575,6 +701,13 @@ def test_github_update_downloads_compatible_release_and_stages_existing_installe
 
     portable = layout != "standalone"
     root = portable_installation(tmp_path) if portable else standalone_installation(tmp_path)
+    legacy = (
+        root / "bin/windows-x86_64/_internal/data/.db_key"
+        if portable
+        else root / "_internal/data/um_rbac.db"
+    )
+    legacy.parent.mkdir(parents=True, exist_ok=True)
+    legacy.write_bytes(b"legacy runtime state")
     archive = portable_package(tmp_path) if portable else standalone_package(tmp_path)
     if layout.startswith("shared"):
         marker_path = root / "dbpulse-portable.json"
