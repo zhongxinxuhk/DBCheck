@@ -21,7 +21,7 @@ from modules.service_management.catalog import load_catalog, all_items
 from modules.service_management.store import ServiceStore
 from modules.service_management.delivery_store import DeliveryStore, digest
 from modules.service_management.delivery_catalog import DELIVERABLES
-from modules.service_management.delivery_data import request_options, build_snapshot, sources_from_context
+from modules.service_management.delivery_data import TZ, request_options, build_snapshot, sources_from_context
 from modules.service_management.delivery_render import render_job, watermark, package, verify_package, content_diff
 from modules.service_management.routes import bp
 
@@ -64,7 +64,7 @@ class DeliveryTests(unittest.TestCase):
                         'backup_frequency': 'daily', 'tables': {'accounts': [{'username': '=1+1', 'owner': 'fixture'}]}}
         self.asset = self.services.save(OWNER, 'asset', self.payload)
         self.now = datetime.now(timezone.utc)
-        self.date = self.now.astimezone().date().isoformat()
+        self.date = self.now.astimezone(TZ).date().isoformat()
         self.observation = self.archive.observe(OWNER, self.asset['id'], {
             'parameters': {'status': 'collected', 'rows': [{'name': 'processes', 'value': 120}],
                            'scope': 'instance', 'truncated': False},
