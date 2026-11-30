@@ -19,3 +19,13 @@ export async function requestJson<T>(path: string, options: RequestInit = {}): P
   }
   return response.json() as Promise<T>;
 }
+
+export function clearEmbeddedLogin() {
+  try {
+    // The embedded UI can also authenticate with the legacy bearer token.
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+  } catch {
+    // The Flask session remains usable when browser storage is unavailable.
+  }
+}
