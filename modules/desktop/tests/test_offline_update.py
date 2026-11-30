@@ -521,7 +521,13 @@ def test_github_update_downloads_compatible_release_and_stages_existing_installe
         {"id": 2, "name": name, "state": "uploaded",
          "size": len(content), "digest": "sha256:" + digest(content)},
     ]
-    payload = json.dumps({"tag_name": "v1.0.7", "assets": assets}).encode()
+    details = "### 新增功能\n\n- feat: 新功能\n\n### BUG 修复\n\n- fix: 修复问题"
+    body = f"# DBPulse v1.0.7\n\n## 迭代详情\n\n{details}\n\n## 安装包与平台\n\n仅 Windows。"
+    payload = json.dumps({
+        "tag_name": "v1.0.7",
+        "assets": assets,
+        "body": body.replace("\n", "\r\n"),
+    }).encode()
     client = GitHubUpdate(OfflineUpdate(root), token="")
     requests = []
 
@@ -531,6 +537,7 @@ def test_github_update_downloads_compatible_release_and_stages_existing_installe
 
     monkeypatch.setattr(client, "_request", request)
     release = client.latest()
+    assert release.iteration_details == details
     progress = Mock()
     prepared = client.prepare(release, transfer_progress=progress)
     try:

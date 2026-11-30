@@ -1253,6 +1253,105 @@ def activation_dialog(root, on_activated=None):
     return window
 
 
+def online_update_dialog(root, release):
+    """Show the release's iteration details before downloading the update."""
+    import tkinter as tk
+    import webbrowser
+    from tkinter import ttk
+    from tkinter.scrolledtext import ScrolledText
+
+    px = ui_px(root)
+    window = tk.Toplevel(root)
+    window.title("在线更新")
+    window.transient(root)
+    window.configure(bg=SURFACE)
+
+    panel = tk.Frame(window, bg=SURFACE)
+    panel.pack(fill="both", expand=True, padx=px(22), pady=px(18))
+    tk.Label(
+        panel, text=f"发现新版本 {release.version}", bg=SURFACE, fg=INK,
+        font=(UI_FONT, 13, "bold"),
+    ).pack(anchor="w")
+    tk.Label(
+        panel, text=f"{release.name}（{release.size / (1024 * 1024):.1f} MB）",
+        bg=SURFACE, fg=MUTED, font=(UI_FONT, 9),
+    ).pack(anchor="w", pady=(px(4), px(14)))
+    tk.Label(
+        panel, text="迭代详情", bg=SURFACE, fg=INK, font=(UI_FONT, 10, "bold"),
+    ).pack(anchor="w", pady=(0, px(6)))
+
+    notes = ScrolledText(
+        panel, width=56, height=13, wrap="word", bg=SURFACE_SOFT, fg=INK,
+        font=(UI_FONT, 10), relief="flat", borderwidth=0, padx=px(12), pady=px(8),
+    )
+    notes.pack(fill="both", expand=True)
+    notes.tag_configure("section", font=(UI_FONT, 10, "bold"), spacing1=px(6))
+    notes.tag_configure("item", lmargin1=px(4), lmargin2=px(18))
+    notes.tag_configure("strong", font=(UI_FONT, 10, "bold"))
+    notes.tag_configure("code", font=(MONO_FONT, 9))
+    notes.tag_configure("link", foreground=LINK, underline=True)
+    inline = re.compile(r"\[([^]\n]+)\]\((https?://[^)\s]+)\)|`([^`]+)`|\*\*([^*]+)\*\*")
+    repository_prefix = RELEASES_URL.removesuffix("/releases") + "/"
+    for line in (release.iteration_details or "该版本未提供迭代详情。").splitlines():
+        section = re.match(r"^#{3,6}[ \t]+(.+)$", line)
+        bullet = re.match(r"^\s*[-+*][ \t]+(.+)$", line)
+        tags = ()
+        if section:
+            line = section[1]
+            tags = ("section",)
+        elif bullet:
+            line = "• " + bullet[1]
+            tags = ("item",)
+        cursor = 0
+        for token in inline.finditer(line):
+            notes.insert("end", line[cursor:token.start()], tags)
+            label, url, code, strong = token.groups()
+            if label is not None:
+                link_tags = tags
+                if url.startswith(repository_prefix):
+                    link_tag = f"release-link-{notes.index('end-1c')}"
+                    notes.tag_bind(link_tag, "<Button-1>", lambda _event, target=url: webbrowser.open(target))
+                    link_tags += ("link", link_tag)
+                notes.insert("end", label, link_tags)
+            elif code is not None:
+                notes.insert("end", code, tags + ("code",))
+            else:
+                notes.insert("end", strong, tags + ("strong",))
+            cursor = token.end()
+        notes.insert("end", line[cursor:] + "\n", tags)
+    notes.configure(state="disabled")
+    notes.yview_moveto(0)
+
+    tk.Label(
+        panel, text="下载期间服务继续运行，安装前会再次确认。",
+        bg=SURFACE, fg=MUTED, font=(UI_FONT, 9),
+    ).pack(anchor="w", pady=(px(12), px(8)))
+    buttons = tk.Frame(panel, bg=SURFACE)
+    buttons.pack(fill="x")
+    ttk.Button(
+        buttons, text="查看发行说明", style="Link.TButton",
+        command=lambda: webbrowser.open(f"{RELEASES_URL}/tag/{release.version}"),
+    ).pack(side="left")
+
+    download = False
+
+    def accept():
+        nonlocal download
+        download = True
+        window.destroy()
+
+    ttk.Button(
+        buttons, text="下载并校验", style="Primary.TButton", command=accept,
+    ).pack(side="right")
+    cancel = ttk.Button(buttons, text="取消", command=window.destroy)
+    cancel.pack(side="right", padx=(0, px(8)))
+    window.bind("<Escape>", lambda _event: window.destroy())
+    window.grab_set()
+    cancel.focus_set()
+    root.wait_window(window)
+    return download
+
+
 def maintenance_dialog(root, settings, state, on_save):
     """Show the automatic-backup settings dialog.
 
@@ -1529,13 +1628,7 @@ def main():
         if release is None:
             messagebox.showinfo("在线更新", "GitHub 上暂无高于本机版本的正式发行版。", parent=root)
             return
-        message = (
-            "发现新的正式发行版 " + release.version + "。\n\n"
-            + release.name + f"（{release.size / (1024 * 1024):.1f} MB）\n"
-            + RELEASES_URL + "\n\n"
-            "现在下载并校验？下载期间服务继续运行，安装前还会再次确认。"
-        )
-        if messagebox.askyesno("在线更新", message, parent=root):
+        if online_update_dialog(root, release) and not quitting and not closing.is_set():
             action(
                 lambda: stage_update(lambda: online.prepare(
                     release, update_progress, transfer_progress=update_progress
