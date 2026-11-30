@@ -6,6 +6,7 @@
 
 import hashlib
 import json
+import os
 import zipfile
 from pathlib import Path
 from unittest.mock import Mock
@@ -446,7 +447,8 @@ def test_handoff_writes_transaction_and_starts_staged_helper(tmp_path, monkeypat
     prepared.cleanup()
 
 
-def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("journal_locked", [False, True])
+def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch, journal_locked):
     installation = standalone_installation(tmp_path)
     updater = OfflineUpdate(installation)
     prepared = updater.prepare(standalone_package(tmp_path))
@@ -459,7 +461,13 @@ def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch
         prepared, launcher_pid=4321, was_running=True, progress=Mock()
     )
 
-    started = Mock()
+    data_path = installation / "data/secret.txt"
+    def launch(_):
+        if started.call_count == 1:
+            data_path.write_text("new backend migration")
+        return Mock()
+
+    started = Mock(side_effect=launch)
     monkeypatch.setattr(
         "modules.desktop.offline_update._wait_process_exit", lambda *args: True
     )
@@ -469,8 +477,41 @@ def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch
     monkeypatch.setattr(
         "modules.desktop.offline_update._start_launcher", started
     )
+    replace = os.replace
+    failed_replacements = []
+    journal = transaction.parent / "transaction.json"
+
+    def replace_with_windows_lock(source, destination):
+        if destination == journal:
+            state = json.loads(source.read_text(encoding="utf-8"))["state"]
+            if state in {"complete", "rolling_back", "rolled_back"} and (
+                journal_locked or len(failed_replacements) < 2
+            ):
+                failed_replacements.append(state)
+                error = PermissionError("transaction file is locked")
+                error.winerror = 5
+                raise error
+        return replace(source, destination)
+
+    monkeypatch.setattr("modules.desktop.offline_update.os.replace", replace_with_windows_lock)
     progress = Mock()
+    if journal_locked:
+        with pytest.raises(OfflineUpdateError, match="已回滚"):
+            run_update_helper(transaction, progress)
+        assert failed_replacements.count("complete") == 7
+        assert failed_replacements.count("rolled_back") == 7
+        assert (installation / "dbcheck.exe").read_bytes() == pe_bytes("old-dbcheck")
+        assert data_path.read_text() == "keep this"
+        assert (prepared.backup / "failed-data/secret.txt").read_text() == "new backend migration"
+        assert started.call_count == 2
+        assert "could not record rolled_back" in (prepared.backup / "helper.log").read_text(encoding="utf-8")
+        assert not list(prepared.backup.glob(".*.tmp"))
+        prepared.cleanup()
+        return
+
     result = run_update_helper(transaction, progress)
+    assert failed_replacements == ["complete", "complete"]
+    assert json.loads(journal.read_text(encoding="utf-8"))["state"] == "complete"
 
     stages = [call.args[0] for call in progress.call_args_list]
     assert any("备份" in message for message in stages)
@@ -483,7 +524,8 @@ def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch
     )
     assert result["version"] == "v1.0.7"
     assert (installation / "dbcheck.exe").read_bytes() == pe_bytes("new-dbcheck")
-    assert (installation / "data/secret.txt").read_text() == "keep this"
+    assert data_path.read_text() == "new backend migration"
+    assert (prepared.backup / "previous-data/secret.txt").read_text() == "keep this"
     assert (
         installation / "_internal/modules/pro/rules/custom/user.yaml"
     ).read_text() == "user rule"

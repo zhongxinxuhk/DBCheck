@@ -84,6 +84,10 @@ class OfflineUpdateRecoveryRequired(OfflineUpdateError):
     """Rollback could not complete; the previous files remain in the backup."""
 
 
+class _OfflineUpdateRolledBack(OfflineUpdateError):
+    """Rollback and the previous launcher's restart attempt already ran."""
+
+
 class _TransferProgress:
     """Report actual bytes at most once per percentage point."""
 
@@ -125,15 +129,38 @@ def _read_json(path: Path) -> dict:
 
 def _write_json(path: Path, value: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(path.name + "." + uuid.uuid4().hex + ".tmp")
+    temporary = path.with_name("." + uuid.uuid4().hex + ".tmp")
     try:
         temporary.write_text(
             json.dumps(value, ensure_ascii=False, indent=2) + "\n",
             encoding="utf-8",
         )
-        os.replace(temporary, path)
+        # A Windows scanner or reader can briefly hold the target without
+        # sharing delete access. Keep the old JSON intact between attempts.
+        for delay in (0.05, 0.1, 0.2, 0.4, 0.8, 0.8, None):
+            try:
+                os.replace(temporary, path)
+                return
+            except OSError as error:
+                if delay is None or getattr(error, "winerror", None) not in {5, 32, 33}:
+                    raise
+                time.sleep(delay)
     finally:
-        temporary.unlink(missing_ok=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError as error:
+            _helper_log(path.parent / "helper.log", f"could not remove {temporary.name}: {error}")
+
+
+def _record_rollback_state(path: Path, transaction: dict) -> None:
+    # Once recovery starts, a locked status file must not interrupt it.
+    try:
+        _write_json(path, transaction)
+    except OSError as error:
+        _helper_log(
+            path.parent / "helper.log",
+            f"could not record {transaction['state']} in {path.name}: {error}",
+        )
 
 
 def _version_key(value: str) -> tuple[int, ...]:
@@ -1067,7 +1094,7 @@ class OfflineUpdate:
         except Exception as error:
             transaction["state"] = "rolling_back"
             transaction["error"] = str(error)
-            _write_json(transaction_path, transaction)
+            _record_rollback_state(transaction_path, transaction)
             notify("更新失败，正在回滚到更新前版本…")
             failures = []
             if started and stop is not None:
@@ -1089,7 +1116,7 @@ class OfflineUpdate:
             if failures:
                 transaction["state"] = "recovery_required"
                 transaction["rollback_failures"] = failures
-                _write_json(transaction_path, transaction)
+                _record_rollback_state(transaction_path, transaction)
                 raise OfflineUpdateRecoveryRequired(
                     "离线更新失败且自动回滚未完成。请保持服务停止，旧程序文件位于 "
                     + str(prepared.backup)
@@ -1098,7 +1125,7 @@ class OfflineUpdate:
                 state="rolled_back",
                 finished_at=datetime.now().astimezone().isoformat(),
             )
-            _write_json(transaction_path, transaction)
+            _record_rollback_state(transaction_path, transaction)
             if was_running and start is not None:
                 try:
                     start()
@@ -1107,7 +1134,7 @@ class OfflineUpdate:
                     )
                 except Exception:
                     pass
-            raise OfflineUpdateError(
+            raise _OfflineUpdateRolledBack(
                 "离线更新失败，已回滚到更新前版本：" + str(error)
             ) from error
         finally:
@@ -1350,7 +1377,7 @@ def run_update_helper(transaction_path, progress=None) -> dict:
     except Exception as error:
         transaction["state"] = "rolling_back"
         transaction["error"] = str(error)
-        _write_json(transaction_file, transaction)
+        _record_rollback_state(transaction_file, transaction)
         notify("更新失败，正在回滚：" + str(error))
         failures = []
         if launcher_process is not None and launcher_process.poll() is None:
@@ -1374,7 +1401,7 @@ def run_update_helper(transaction_path, progress=None) -> dict:
         if failures:
             transaction["state"] = "recovery_required"
             transaction["rollback_failures"] = failures
-            _write_json(transaction_file, transaction)
+            _record_rollback_state(transaction_file, transaction)
             raise OfflineUpdateRecoveryRequired(
                 "离线更新失败且自动回滚未完成，旧程序文件位于 " + str(backup)
             ) from error
@@ -1382,14 +1409,14 @@ def run_update_helper(transaction_path, progress=None) -> dict:
             state="rolled_back",
             finished_at=datetime.now().astimezone().isoformat(),
         )
-        _write_json(transaction_file, transaction)
+        _record_rollback_state(transaction_file, transaction)
         notify("已回滚到更新前版本，正在重新启动旧版本…")
         try:
             _start_launcher(launcher)
             _wait_health(health_url, True, 60.0, 1.0)
         except Exception:
             pass
-        raise OfflineUpdateError(
+        raise _OfflineUpdateRolledBack(
             "离线更新失败，已回滚到更新前版本：" + str(error)
         ) from error
 
@@ -1433,7 +1460,7 @@ def _execute_helper(transaction, progress=None):
         launcher = Path(str(data.get("launcher") or ""))
         if (
             state in {"", "preparing"}
-            and not isinstance(error, OfflineUpdateRecoveryRequired)
+            and not isinstance(error, (OfflineUpdateRecoveryRequired, _OfflineUpdateRolledBack))
             and launcher.is_file()
             and not _health_ok("http://127.0.0.1:5003/api/v1/health")
         ):
