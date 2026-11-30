@@ -57,6 +57,18 @@ class ReleaseUpdate:
     size: int
     sha256: str | None
     checksum_asset_id: int | None
+    iteration_details: str = ""
+
+
+def _iteration_details(body):
+    if not isinstance(body, str):
+        return ""
+    match = re.search(
+        r"^##[ \t]+迭代详情[ \t]*$\n(.*?)(?=^##[ \t]|\Z)",
+        body.replace("\r\n", "\n"),
+        re.MULTILINE | re.DOTALL,
+    )
+    return match[1].strip() if match else ""
 
 
 def _asset_id(asset):
@@ -172,7 +184,10 @@ class GitHubUpdate:
             if len(files) != 1:
                 raise OfflineUpdateError("GitHub 发行版缺少更新包 SHA-256 校验值")
             checksum_id = _asset_id(files[0])
-        return ReleaseUpdate(version, package["name"], _asset_id(package), size, digest, checksum_id)
+        return ReleaseUpdate(
+            version, package["name"], _asset_id(package), size, digest, checksum_id,
+            _iteration_details(release.get("body")),
+        )
 
     def _checksum(self, release):
         if release.sha256:
