@@ -1478,10 +1478,10 @@ class BaseInspectionEngine:
 
             # ── 返回前校验：文件必须真实生成（防止静默返回路径但磁盘无文件）──
             if not os.path.exists(output_file):
-                raise RuntimeError(
+                raise RuntimeError(self._report_failure_message(
                     f"[generate_report] 报告文件未生成: {output_file} "
                     f"(success={success}, template={getattr(self, 'template_file', 'N/A')})"
-                )
+                ))
             from docx import Document
             from modules.service_management.report import sanitize_document
             from modules.inspection.analyzer import collect_issues
@@ -1498,7 +1498,10 @@ class BaseInspectionEngine:
             print(f"[ERROR] 建议：减少巡检范围或增加 Docker 内存限制 (--memory=4g)")
             return None
         except Exception as e:
-            self.last_report_error = f'{type(e).__name__}: {e}'
+            # 不要把渲染层已经记录的真实异常覆盖成一句「报告文件未生成」。
+            # Web 层只读取 last_report_error，覆盖后巡检日志就只剩外壳，无法定位。
+            self.last_report_error = self._report_failure_message(
+                f'{type(e).__name__}: {e}')
             print(f"[ERROR] 生成报告失败: {e}")
             import traceback; traceback.print_exc(file=sys.stdout)
             # 打印更多诊断信息
@@ -1507,8 +1510,23 @@ class BaseInspectionEngine:
             print(f"[ERROR] template_file: {getattr(self, 'template_file', 'N/A')}")
             print(f"[ERROR] context keys: {list(self.context.keys()) if hasattr(self, 'context') else 'N/A'}")
             return None
-    
-    
+
+    def _report_failure_message(self, message, limit=800):
+        """把渲染层记录的真实异常附到外层失败信息，避免原因被覆盖。
+
+        ``_fallback_render`` / ``_render_context`` 会先把真实异常写入
+        ``last_report_error``（例如「动态渲染失败 ValueError: ...」）；随后
+        ``generate_report`` 发现文件不存在时还会抛一层 RuntimeError，Web 层只
+        读取 ``last_report_error``，若直接覆盖就只剩「报告文件未生成」。这里在
+        外层消息后保留内部原因，巡检日志才能看到真正的失败点。
+        """
+        inner = str(getattr(self, 'last_report_error', '') or '').strip()
+        if limit and len(inner) > limit:
+            inner = inner[:limit] + '…'
+        if inner and inner not in message:
+            return f'{message}；内部原因：{inner}'
+        return message
+
     # ── 辅助方法（所有数据库共用）───────────────────────
     def _load_chapters_from_db(self):
         """从 inspection.db 加载章节结构"""
