@@ -382,6 +382,18 @@ def test_failed_health_check_rolls_back_everything(tmp_path):
     assert json.loads((installation / "version.json").read_text())["version"] == "v1.0.6"
 
 
+def test_extraction_progress_counts_bytes_within_a_single_file(tmp_path):
+    from modules.desktop.offline_update import _extract_archive
+
+    archive = tmp_path / "update.zip"
+    block_size = 1024 * 1024
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as package:
+        package.writestr("_internal/large.bin", b"x" * (3 * block_size))
+    progress = Mock()
+    assert _extract_archive(archive, tmp_path, transfer_progress=progress) == (1, 3 * block_size)
+    assert [call.args[1] for call in progress.call_args_list] == [0, 33, 66, 100]
+
+
 def test_handoff_writes_transaction_and_starts_staged_helper(tmp_path, monkeypatch):
     installation = standalone_installation(tmp_path)
     updater = OfflineUpdate(installation)
@@ -428,8 +440,18 @@ def test_helper_applies_staged_package_after_launcher_exit(tmp_path, monkeypatch
     monkeypatch.setattr(
         "modules.desktop.offline_update._start_launcher", started
     )
-    result = run_update_helper(transaction)
+    progress = Mock()
+    result = run_update_helper(transaction, progress)
 
+    stages = [call.args[0] for call in progress.call_args_list]
+    assert any("备份" in message for message in stages)
+    assert any("安装" in message for message in stages)
+    assert any("健康检查" in message for message in stages)
+    assert "更新完成" in stages[-1]
+    assert all(
+        message in (transaction.parent / "helper.log").read_text(encoding="utf-8")
+        for message in stages
+    )
     assert result["version"] == "v1.0.7"
     assert (installation / "dbcheck.exe").read_bytes() == pe_bytes("new-dbcheck")
     assert (installation / "data/secret.txt").read_text() == "keep this"
@@ -478,8 +500,13 @@ def test_github_update_downloads_compatible_release_and_stages_existing_installe
 
     monkeypatch.setattr(client, "_request", request)
     release = client.latest()
-    prepared = client.prepare(release)
+    progress = Mock()
+    prepared = client.prepare(release, transfer_progress=progress)
     try:
+        download = [call.args[1] for call in progress.call_args_list if "下载" in call.args[0]]
+        extraction = [call.args[1] for call in progress.call_args_list if "解压" in call.args[0]]
+        assert download[0] == extraction[0] == 0
+        assert download[-1] == extraction[-1] == 100
         assert prepared.mode == ("portable" if portable else "standalone")
         assert prepared.version == "v1.0.7" and prepared.root.exists()
         assert not prepared.source.exists()
