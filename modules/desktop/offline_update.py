@@ -21,6 +21,7 @@ replaces the files and restarts the new launcher.
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
@@ -777,28 +778,20 @@ class OfflineUpdate:
     @staticmethod
     def _move(path: Path, destination: Path) -> None:
         destination.parent.mkdir(parents=True, exist_ok=True)
-        last_error = None
+        # Only a successful atomic rename transfers ownership to the backup.
+        # Copying and recursively deleting here can leave the source half removed
+        # before the caller has registered the move for rollback.
         for attempt in range(60):
             try:
                 path.rename(destination)
                 return
-            except FileNotFoundError:
-                raise
             except OSError as error:
-                last_error = error
+                winerror = getattr(error, "winerror", None)
+                if error.errno == errno.EXDEV or winerror == 17:
+                    raise OfflineUpdateError("更新备份必须与程序位于同一磁盘卷：" + str(destination)) from error
+                if attempt == 59 or winerror not in {5, 32, 33}:
+                    raise OfflineUpdateError("无法移动程序文件：" + path.name + "（" + str(error) + "）") from error
                 time.sleep(0.5)
-        # Cross-volume staging is slower but still correct.
-        try:
-            if path.is_dir():
-                shutil.copytree(path, destination, symlinks=False)
-                shutil.rmtree(path)
-            else:
-                shutil.copy2(path, destination)
-                path.unlink()
-        except OSError as error:
-            raise OfflineUpdateError(
-                "无法移动程序文件：" + path.name + "（" + str(error) + "）"
-            ) from last_error or error
 
     @staticmethod
     def _install(target: _Target, destination: Path) -> None:
