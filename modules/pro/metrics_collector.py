@@ -36,7 +36,8 @@ import time
 import socket
 import sqlite3
 import threading
-import concurrent.futures as cf
+from modules.core.parallel import RoundExecutor
+from modules.inspection.sql_safety import inspection_endpoint
 from datetime import datetime
 
 from modules.db_types.connection_profile import (
@@ -396,6 +397,9 @@ class MetricsCollector:
         self._fail = {}        # instance_id -> 连续失败计数
         self._cooldown = {}    # instance_id -> 退避截止时间戳
         self._lock = threading.Lock()
+        self._executor = RoundExecutor('metrics', max_workers=8)
+        self._local_host_lock = threading.Lock()
+        self._local_host_sample = None
 
     @staticmethod
     def _jdbc_metrics_driver(inst, db_type):
@@ -1554,15 +1558,19 @@ class MetricsCollector:
         必须让使用者一眼看出这组指标来自 DBCheck 所在机器。
         采集失败（'unavailable'）不覆盖，以免掩盖真实错误原因。
         """
-        try:
-            from modules.pro import remote_host_collector as rh
-            m = rh.collect_host(use_ebpf=False, window=0.5)
-        except Exception:
-            # 极端：连 remote_host_collector 都 import 失败，用内置 psutil 兜底
-            m = self._collect_host_psutil_fallback()
-        if isinstance(m, dict) and m.get('host_collector_source') != 'unavailable':
-            m['host_collector_source'] = 'local'
-        return m
+        with self._local_host_lock:
+            cached = self._local_host_sample
+            if cached and time.monotonic() - cached[0] < 3:
+                return dict(cached[1])
+            try:
+                from modules.pro import remote_host_collector as rh
+                sample = rh.collect_host(use_ebpf=False, window=0.5)
+            except Exception:
+                sample = self._collect_host_psutil_fallback()
+            if isinstance(sample, dict) and sample.get('host_collector_source') != 'unavailable':
+                sample['host_collector_source'] = 'local'
+                self._local_host_sample = (time.monotonic(), dict(sample))
+            return sample
 
     def _collect_host_psutil_fallback(self) -> dict:
         """remote_host_collector 不可用时的内置 psutil 兜底。"""
@@ -1572,8 +1580,8 @@ class MetricsCollector:
             return {'host_collector_source': 'unavailable'}
         m: dict = {}
         try:
-            ct = psutil.cpu_times_percent(interval=None)
-            m['host_cpu'] = round(100.0 - float(getattr(ct, 'idle', 100) or 100), 1)
+            ct = psutil.cpu_times_percent(interval=0.15)
+            m['host_cpu'] = round(100.0 - float(ct.idle), 1)
             m['host_cpu_iowait'] = round(float(getattr(ct, 'iowait', 0) or 0), 1)
         except Exception:
             pass
@@ -1713,7 +1721,7 @@ class MetricsCollector:
             return snapshot
 
         from modules.inspection.sql_safety import (
-            DatabaseSessionDeferred, inspection_lease, record_session_limit,
+            DatabaseSessionBusy, DatabaseSessionDeferred, inspection_lease, record_session_limit,
         )
 
         try:
@@ -1723,7 +1731,8 @@ class MetricsCollector:
                     return snapshot
                 record_session_limit(inst, db_type, snapshot.get('error') or snapshot.get('deep_error'))
         except DatabaseSessionDeferred as error:
-            snapshot.update(available=False, status='deferred', error=str(error))
+            status = 'deferred' if isinstance(error, DatabaseSessionBusy) else 'unavailable'
+            snapshot.update(available=False, status=status, error=str(error))
             self._attach_host(snapshot, inst_id, inst)
             return snapshot
 
@@ -1802,29 +1811,20 @@ class MetricsCollector:
         if not raw_instances:
             return []
 
-        # 并发采集：每实例独立线程 + 连接层查询超时（见 _connect），
-        # 整轮受全局截止时间约束，保证单次 tick 永远小于采集间隔，
-        # 避免 APScheduler 因上轮未结束而跳过本轮（控制台刷 skipped 告警）。
-        deadline = time.time() + max(1, int(self.interval * 0.8))
-        workers = min(8, len(raw_instances))
-        ex = cf.ThreadPoolExecutor(max_workers=workers)
-        futs = {ex.submit(self.collect_one, inst): inst for inst in raw_instances}
-        done, _not_done = cf.wait(
-            list(futs.keys()),
-            timeout=max(1, deadline - time.time()),
-            return_when=cf.ALL_COMPLETED,
+        results, errors, _ = self._executor.run(
+            raw_instances, self.collect_one, workers=8,
+            round_timeout=max(1, int(self.interval * 0.8)),
+            key=inspection_endpoint,
         )
-        # 未在截止时间前完成的实例本轮丢弃（其线程受查询超时约束会在后台自行结束），
-        # 下一轮再采；不调用 ex.shutdown(wait=True) 以免 tick 被拖到超过间隔。
-        ex.shutdown(wait=False)
-
         batch = []
-        for fut in done:
-            try:
-                snap = fut.result()
-            except Exception as e:
-                inst = futs[fut]
-                snap = {'instance_id': inst.get('id'), 'error': str(e)[:200]}
+        for index in sorted(results.keys() | errors.keys()):
+            if index in errors:
+                inst = raw_instances[index]
+                snap = {'instance_id': inst.get('id'), 'error': str(errors[index])[:200]}
+            else:
+                snap = results[index]
+            if snap.get('status') == 'deferred':
+                continue
             if snap.get('instance_id'):
                 try:
                     self.store.save_snapshot(snap['instance_id'], snap['ts'], snap)

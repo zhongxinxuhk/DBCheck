@@ -5,6 +5,7 @@
 
 
 import base64
+import hashlib
 import json
 import sqlite3
 import zipfile
@@ -15,6 +16,7 @@ import pytest
 
 from modules.desktop.local_backup import LocalBackup, RecoveryRequired
 from modules.desktop.log_output import LogOutput
+from modules.desktop.offline_update import OfflineUpdateError, stop_backend_process_tree
 from modules.desktop.windows_launcher import (
     BackendProcess,
     clipboard_activation_code,
@@ -157,6 +159,30 @@ def test_backup_round_trip_and_previous_data(installation, tmp_path):
         assert "data/desktop_process.json" not in contents.namelist()
 
 
+def test_legacy_archive_cooldown_is_validated_but_not_reactivated(installation, tmp_path):
+    backup = LocalBackup(installation)
+    archive = tmp_path / "old.zip"
+    name = "data/gbase8a_connection_backoff/old-endpoint"
+    marker = backup.data / "gbase8a_connection_backoff/old-endpoint"
+    marker.parent.mkdir()
+    marker.write_bytes(b"")
+    backup.export(archive)
+    with zipfile.ZipFile(archive) as content:
+        assert name not in content.namelist()
+
+    def include_legacy_marker(files):
+        manifest = json.loads(files["manifest.json"])
+        manifest["files"].append({"path": name, "size": 0, "sha256": hashlib.sha256(b"").hexdigest()})
+        files["manifest.json"] = json.dumps(manifest).encode()
+        files[name] = b""
+
+    rewrite_archive(archive, include_legacy_marker)
+    backup.restore(archive)
+    assert not marker.exists()
+    assert (backup.data / "config.json").is_file()
+    assert backup.verify(archive)["verified"] is True
+
+
 def test_sqlite_wal_snapshot(installation, tmp_path):
     archive = tmp_path / "backup.zip"
     database = sqlite3.connect(installation / "data/accounts.db")
@@ -297,6 +323,36 @@ def test_external_service_is_not_stopped(installation):
     ):
         backend.import_backup("backup.zip", Mock())
     backend.stop.assert_not_called()
+
+
+def test_stop_confirms_worker_exit_after_the_backend_is_gone():
+    child, backend = Mock(pid=200), Mock(pid=100)
+    backend.children.return_value = [child]
+    with (
+        patch("modules.desktop.offline_update.subprocess.run") as taskkill,
+        patch("psutil.wait_procs", return_value=([backend], [child])) as wait,
+        pytest.raises(OfflineUpdateError, match="数据库采集子进程仍在运行"),
+    ):
+        stop_backend_process_tree(backend)
+    taskkill.assert_called_once()
+    assert taskkill.call_args.args[0] == ["taskkill", "/PID", "100", "/T", "/F"]
+    wait.assert_called_once_with([child, backend], timeout=10)
+
+
+def test_failed_process_shutdown_blocks_restore_and_restart(installation):
+    backend = BackendProcess(installation)
+    backend.owned_running = Mock(return_value=True)
+    backend.stop = Mock(side_effect=RuntimeError("数据库采集子进程仍在运行"))
+    backend.start = Mock()
+
+    archive = installation.parent / "restore.zip"
+    LocalBackup(installation).export(archive)
+    current = installation / "data/config.json"
+    current.write_text('{"value": "live"}')
+    with pytest.raises(RuntimeError, match="数据库采集子进程仍在运行"):
+        backend.import_backup(archive, Mock())
+    backend.start.assert_not_called()
+    assert json.loads(current.read_text())["value"] == "live"
 
 
 def test_incomplete_rollback_does_not_restart(installation):

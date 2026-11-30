@@ -24,6 +24,35 @@ class RunBoundedTest(unittest.TestCase):
         self.assertEqual(errors, {})
         self.assertEqual(timed_out, [])
 
+    def test_duplicate_endpoint_waits_without_blocking_other_endpoints(self):
+        active = set()
+        lock = threading.Lock()
+        executor = RoundExecutor('endpoint')
+        other_started = threading.Event()
+
+        def collect(item):
+            endpoint, index = item
+            with lock:
+                self.assertNotIn(endpoint, active)
+                active.add(endpoint)
+            if endpoint == 'b':
+                other_started.set()
+            if index == 0:
+                self.assertTrue(other_started.wait(1))
+            with lock:
+                active.remove(endpoint)
+            return index
+
+        try:
+            results, errors, timed_out = executor.run(
+                [('a', 0), ('a', 1), ('b', 2)], collect,
+                workers=2, round_timeout=2, key=lambda item: item[0],
+            )
+        finally:
+            executor.close()
+        self.assertEqual(results, {0: 0, 1: 1, 2: 2})
+        self.assertFalse(errors or timed_out)
+
     def test_concurrency_never_exceeds_workers(self):
         lock = threading.Lock()
         state = {'now': 0, 'peak': 0}

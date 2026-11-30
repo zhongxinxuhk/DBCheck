@@ -31,6 +31,7 @@ from modules.db_types.connection_profile import (
     monitor_jdbc_driver,
 )
 from modules.monitor.worker_transport import run_monitor_worker
+from modules.inspection.sql_safety import DatabaseSessionBusy, inspection_endpoint
 from modules.core.parallel import RoundExecutor, round_budget
 from modules.core.runtime_tuning import get as _tuning_get
 from modules.ssh import resolve_db_endpoint
@@ -375,9 +376,18 @@ class MonitorEngine:
             item_timeout = float(_tuning_get('monitor', 'instance_timeout'))
             budget = round_budget(len(instances), workers, item_timeout)
             _t0 = time.monotonic()
+            def publish(index, entry, error):
+                if error is not None or entry.get('deferred'):
+                    return
+                inst = instances[index]
+                revision = inst.get('updated_at')
+                with self._lock:
+                    self._slow_queries[inst['id']] = {**entry['slow'], 'config_updated_at': revision}
+                    self._connections[inst['id']] = {**entry['conn'], 'config_updated_at': revision}
+
             results, errors, timed_out = self._executor.run(
                 instances, self._collect_instance, workers=workers,
-                round_timeout=budget, key=lambda inst: inst['id'],
+                round_timeout=budget, key=inspection_endpoint, on_done=publish,
             )
 
             new_slow = {}
@@ -407,6 +417,17 @@ class MonitorEngine:
                         'ts': time.time(), 'total': 0, 'max_conn': 0,
                         'db_type': db_type, 'label': label,
                     }
+                    continue
+
+                if entry.get('deferred'):
+                    pending = {
+                        'data': [], 'deferred': True, 'config_updated_at': inst.get('updated_at'),
+                        'db_type': mq.normalize_db_type(inst.get('db_type', '')),
+                        'label': f"{inst.get('name', iid)} ({inst.get('host', '?')}:{inst.get('port', '?')})",
+                        'ts': time.time(),
+                    }
+                    new_slow[iid] = dict(pending)
+                    new_conn[iid] = dict(pending)
                     continue
 
                 db_type = entry['db_type']
@@ -464,6 +485,8 @@ class MonitorEngine:
         try:
             slow = self._collect_slow(
                 iid, db_type, label, query=query, revision=inst.get('updated_at'))
+        except DatabaseSessionBusy:
+            return {'deferred': True}
         except Exception as e:
             _log.warning("慢查询采集失败 %s: %s", label, e)
             slow = {
@@ -473,6 +496,8 @@ class MonitorEngine:
 
         try:
             conn = self._collect_conn(iid, db_type, label, query=query)
+        except DatabaseSessionBusy:
+            return {'deferred': True}
         except Exception as e:
             _log.warning("连接采集失败 %s: %s", label, e)
             conn = {
@@ -508,6 +533,8 @@ class MonitorEngine:
         if not skip_primary:
             try:
                 rows = query(sql)
+            except DatabaseSessionBusy:
+                raise
             except Exception as e:
                 low = str(e).lower()
                 if legacy_sql and any(marker in low for marker in (
@@ -515,6 +542,8 @@ class MonitorEngine:
                     try:
                         rows = query(legacy_sql)
                         _log.info("%s 使用 PostgreSQL 13 以下慢查询 SQL", label)
+                    except DatabaseSessionBusy:
+                        raise
                     except Exception as legacy_error:
                         _log.warning("慢查询兼容 SQL 失败 %s: %s", label, legacy_error)
                 # 依赖对象缺失（pg_stat_statements / performance_schema 未安装）
@@ -543,6 +572,8 @@ class MonitorEngine:
                 fallback_used = True
                 if not skip_primary:
                     _log.info("%s 使用 fallback 慢查询 SQL", label)
+            except DatabaseSessionBusy:
+                raise
             except Exception as fb:
                 _log.warning("慢查询 fallback 亦失败 %s: %s", label, fb)
                 return {'data': [], 'error': _friendly_db_error(fb),
@@ -571,6 +602,8 @@ class MonitorEngine:
 
         try:
             rows = query(conn_sql)
+        except DatabaseSessionBusy:
+            raise
         except Exception as e:
             _log.warning("连接 SQL 失败 %s: %s", label, e)
             return {'data': [], 'error': _friendly_db_error(e),
@@ -581,6 +614,8 @@ class MonitorEngine:
         if db_type == 'dm' and any(row.get('trx_id') for row in rows):
             try:
                 waiting = query(mq.DM_BLOCKED_TRANSACTIONS_SQL)
+            except DatabaseSessionBusy:
+                raise
             except Exception as error:
                 _log.debug("达梦事务阻塞视图不可用 %s: %s", label, error)
             else:
@@ -719,6 +754,8 @@ class MonitorEngine:
             }, timeout)
         except (TimeoutError, ValueError, RuntimeError, OSError) as error:
             data = {'fatal': str(error)}
+        if data.get('status') == 'deferred':
+            raise DatabaseSessionBusy()
         result = {}
         for index, sql in enumerate(sqls):
             entry = data.get(f'q{index}') or {}
@@ -740,6 +777,8 @@ class MonitorEngine:
         try:
             if not query(_probe_sql(mq.normalize_db_type(db_type))):
                 raise RuntimeError('探活查询未返回结果')
+        except DatabaseSessionBusy:
+            raise
         except Exception as error:
             _log.warning("实例 %s 探活失败: %s", instance_id, error)
             return _friendly_db_error(error)

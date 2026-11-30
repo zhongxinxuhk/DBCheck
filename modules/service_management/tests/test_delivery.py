@@ -189,7 +189,7 @@ class DeliveryTests(unittest.TestCase):
 
     def test_daily_gaps_and_missing_health_are_explicit(self):
         job = self.job(deliverables=['D09', 'D10'])
-        self.assertTrue(any(r['状态'] == '未采集' for r in job['snapshot']['sheets']['日运行监控']) or self.now.day == 1)
+        self.assertTrue(any(r['状态'] == '未采集' for r in job['snapshot']['sheets']['日运行监控']) or datetime.fromisoformat(self.date).day == 1)
         self.assertIsNone(job['snapshot']['sheets']['健康评分'][0]['健康评分'])
         self.assertEqual(self.services.get(OWNER, self.asset['id'])['version'], 1)
 

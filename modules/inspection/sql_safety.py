@@ -591,6 +591,13 @@ class DatabaseSessionDeferred(TimeoutError):
     """This operation must wait for admission or server capacity."""
 
 
+class DatabaseSessionBusy(DatabaseSessionDeferred):
+    """Another DBPulse operation currently owns this endpoint."""
+
+    def __init__(self):
+        super().__init__('该数据库已有巡检、监控或连接测试在执行，本次操作已跳过')
+
+
 _SESSION_LIMIT = re.compile(
     r'\b(?:ORA-00018|ORA-00020|ORA-02391|SQL1040N)\b'
     r'|\bSQLSTATE[=: \[\\"\']*53300\b|\(17809\)|\bMsg 17809\b'
@@ -746,7 +753,7 @@ def _acquire_inspection_lease(key, wait):
                 break
         remaining = deadline - time.monotonic()
         if remaining <= 0:
-            raise DatabaseSessionDeferred('该数据库已有巡检、监控或连接测试在执行，本次操作已跳过')
+            raise DatabaseSessionBusy()
         time.sleep(min(0.5, remaining))
 
     try:

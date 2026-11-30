@@ -29,6 +29,10 @@
 任一环节失败都安全降级，绝不影响 psutil 基础指标的输出。
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 from __future__ import annotations
 
 import argparse
@@ -56,7 +60,7 @@ def _collect_psutil() -> dict:
     m: dict = {}
     # CPU 时间拆解（user / system / iowait / idle）
     try:
-        ct = psutil.cpu_times_percent(interval=None)
+        ct = psutil.cpu_times_percent(interval=0.15)
         user = float(getattr(ct, 'user', 0) or 0)
         system = float(getattr(ct, 'system', 0) or 0)
         iowait = float(getattr(ct, 'iowait', 0) or 0)
