@@ -60,6 +60,7 @@ jobs:
     uses: ./.github/workflows/portable-release.yml
     with:
       version: ${{ needs.version.outputs.tag }}
+      verify_v17_upgrade: true
   publish:
     name: Publish verified release
     needs: [checks, version, packages]
