@@ -231,10 +231,12 @@ class SQLServerDualInspector:
         'auto' 模式且 JDBC 初始化失败 → 静默回退到 ODBC（仅一次）。
         'jdbc' / 'odbc' 模式下，错误直接透传，不回退。
         """
+        from modules.inspection.sql_safety import connect_inspector, is_session_limit_error
+
         try:
-            return self._inner.connect()
+            return connect_inspector(self._inner)
         except Exception as e:
-            if self.mode == 'auto' and self._resolved_mode == 'jdbc':
+            if self.mode == 'auto' and self._resolved_mode == 'jdbc' and not is_session_limit_error(e):
                 print(f"[MSSQL-DUAL] auto 模式下 JDBC 失败，回退 ODBC: {e}")
                 self._resolved_mode = 'odbc'
                 self._inner = main_sqlserver.SQLServerInspector(
@@ -242,15 +244,13 @@ class SQLServerDualInspector:
                     database=self.database, ssh_info=self.ssh_info,
                     template_id=self._template_id,
                 )
-                return self._inner.connect()
+                return connect_inspector(self._inner)
             raise
 
     def disconnect(self) -> None:
-        if self._inner is not None:
-            try:
-                self._inner.disconnect()
-            except Exception:
-                pass
+        from modules.inspection.sql_safety import close_inspection_sessions
+
+        close_inspection_sessions(self._inner)
 
     def collect_data(self, sql_templates: str = ''):
         """采集数据（透传到内层 Inspector）。"""

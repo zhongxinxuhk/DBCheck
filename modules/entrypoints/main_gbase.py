@@ -12,6 +12,11 @@ JDBC 驱动默认路径：DBCheck 安装目录/drivers/gbase/jdbc-3.5.1.jar
 可通过环境变量 GBase_JDBC_DRIVER 指定自定义路径。
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 from modules.core.paths import PROJECT_ROOT
 from modules.driver_registry import resolve_jdbc_driver_jars
 import os
@@ -333,7 +338,7 @@ def getData(ip, port, user, password, database='testdb', ssh_info=None, label=No
     """
     inspector = GBaseInspector(ip, port, user, password, database, ssh_info, template_id,
                                 gbase_server_name, driver_version=driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
     # 为了兼容旧代码，返回一个对象，其中包含 conn_db2 属性

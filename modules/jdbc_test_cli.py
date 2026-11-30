@@ -291,7 +291,9 @@ def _test_dm_jdbc(payload):
             _jdbc_err = (_meta or {}).get('error') or ''
             # -70089：旧版驱动加密模块缺失（dmpython 同样需要达梦客户端 libdmcrypt，
             # 回退无意义）→ 直接透出带修复指引的错误；其它失败才回退 dmPython。
-            if '-70089' in _jdbc_err or 'Encryption module' in _jdbc_err:
+            from modules.inspection.sql_safety import is_session_limit_error
+
+            if is_session_limit_error(_jdbc_err) or '-70089' in _jdbc_err or 'Encryption module' in _jdbc_err:
                 return False, _jdbc_err
             # 驱动缺失 → 回退 dmPython（需本机达梦客户端原生库）。
             # 本子进程未被 gevent monkey-patch，dmPython 在此执行安全。
@@ -404,6 +406,10 @@ def _pg_fallback(kind, host, port, user, password, database, reason):
     运行在本隔离子进程（未 gevent monkey-patch），psycopg2 原生调用安全。
     返回 (ok, msg)，msg 合并 JDBC 失败原因便于排查。
     """
+    from modules.inspection.sql_safety import is_session_limit_error
+
+    if is_session_limit_error(reason):
+        return False, reason
     try:
         import psycopg2
         _c = psycopg2.connect(host=host, port=int(port), user=user, password=password,
@@ -556,6 +562,10 @@ def _test_yashandb_jdbc(payload):
 
 def _yashandb_fallback(host, port, user, password, database, reason):
     """YashanDB 原生回退（yasdb pip 包）。"""
+    from modules.inspection.sql_safety import is_session_limit_error
+
+    if is_session_limit_error(reason):
+        return False, reason
     try:
         import yasdb
         _c = yasdb.connect(user=user, password=password, host=host,
@@ -581,6 +591,10 @@ def _mysql_fallback(kind, host, port, user, password, database, reason):
     运行在本隔离子进程（未 gevent monkey-patch），pymysql 原生调用安全。
     返回 (ok, msg)，msg 合并 JDBC 失败原因便于排查。
     """
+    from modules.inspection.sql_safety import is_session_limit_error
+
+    if is_session_limit_error(reason):
+        return False, reason
     try:
         import pymysql
         _kw = dict(host=host, port=int(port), user=user, password=password,
@@ -613,6 +627,10 @@ def _oceanbase_native_fallback(host, port, user, password, database, reason):
     故在 OB 上稳定性弱于 JDBC；此处把这类错误翻译成可操作的诊断，而不是丢一个
     裸的 (2013, ...) 让用户无从下手。
     """
+    from modules.inspection.sql_safety import is_session_limit_error
+
+    if is_session_limit_error(reason):
+        return False, reason
     try:
         import pymysql
     except ImportError:

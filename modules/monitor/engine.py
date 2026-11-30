@@ -78,7 +78,13 @@ _ERROR_PATTERNS = [
 
 def _friendly_db_error(e):
     """把驱动异常翻译成用户可读的提示；未命中已知模式时给通用提示。"""
+    from modules.inspection.sql_safety import is_session_limit_error
+
     low = str(e).lower()
+    if any(message in low for message in ('已暂停建立新连接', '本次操作已跳过')):
+        return str(e)
+    if is_session_limit_error(e):
+        return '数据库会话已达上限'
     if '可信ca' in low:
         return 'GBase 8a 缺少可信 CA，请配置 CA 或显式开启允许明文直连'
     if 'ora-28009' in low:

@@ -40,11 +40,13 @@ DBCheck 非交互式巡检脚本
 
 from modules.core.paths import PROJECT_ROOT
 import argparse
+from contextlib import closing
 import os
 import sys
 import traceback
 from datetime import datetime
 from modules.core import paths
+from modules.inspection.sql_safety import close_inspection_sessions, inspection_lease
 
 paths.ensure_migrated()
 
@@ -161,6 +163,25 @@ def _record_inspection(db_type, db_info, ret, report_path):
         logging.getLogger('run_inspection').warning('Pro 巡检记录保存失败: %s', e)
 
 
+def _collect_legacy_report(data, db_info, inspector_name, output_file, connection_attr=None):
+    try:
+        if data is None or (connection_attr and getattr(data, connection_attr, None) is None):
+            raise RuntimeError("无法建立数据库连接，请检查连接参数")
+        context = data.checkdb('builtin')
+        if not context:
+            raise RuntimeError("巡检执行失败（checkdb 返回空）")
+        context.update({
+            "co_name": [{"CO_NAME": db_info['label']}],
+            "port": [{"PORT": db_info['port']}],
+            "ip": [{"IP": db_info['host']}],
+        })
+        if not data.generate_report(output_file, inspector_name):
+            _raise_report_failure(data)
+        return context
+    finally:
+        close_inspection_sessions(data, connection_attr)
+
+
 def run_mysql(db_info, inspector_name, ssh_info=None):
     """执行 MySQL 巡检"""
     import importlib.util
@@ -189,23 +210,7 @@ def run_mysql(db_info, inspector_name, ssh_info=None):
         db_info.get('template_id'),
         db_info.get('database')
     )
-    if data is None or data.conn_db2 is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
-    # 保存巡检记录到 Pro 模块
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
     _record_inspection('mysql', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -239,23 +244,7 @@ def run_mariadb(db_info, inspector_name, ssh_info=None):
         db_info.get('template_id'),
         db_info.get('database')
     )
-    if data is None or data.conn_db2 is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
-    # 保存巡检记录到 Pro 模块
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
     _record_inspection('mariadb', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -288,23 +277,7 @@ def run_oceanbase(db_info, inspector_name, ssh_info=None):
         database=db_info.get('database', 'sys'),
         ssh_info=ssh_info or {}
     )
-    if data is None or data.conn_db2 is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
-    # 保存巡检记录到 Pro 模块
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
     _record_inspection('oceanbase', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -337,23 +310,7 @@ def run_pg(db_info, inspector_name, ssh_info=None):
         database=db_info.get('database', 'postgres'),
         ssh_info=ssh_info or {}
     )
-    if data is None or data.conn_db2 is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
-    # 保存巡检记录到 Pro 模块
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
     _record_inspection('pg', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -472,23 +429,7 @@ def run_dm(db_info, inspector_name, ssh_info=None):
         db_info['user'], db_info['password'],
         ssh_info or {}
     )
-    if data is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
-    # 保存巡检记录到 Pro 模块
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile)
     _record_inspection('dm', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -502,31 +443,16 @@ def run_sqlserver(db_info, inspector_name, ssh_info=None):
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
 
-    data = mod.DBCheckSQLServer(
-        host=db_info['host'],
-        port=db_info['port'],
-        user=db_info['user'],
-        password=db_info['password'],
-        database=db_info.get('database'),
-        label=db_info['label'],
-        inspector=inspector_name,
-        ssh_host=ssh_info.get('ssh_host') if ssh_info else None,
-        ssh_user=ssh_info.get('ssh_user') if ssh_info else None,
-        ssh_password=ssh_info.get('ssh_password') if ssh_info else None,
-        ssh_key_file=ssh_info.get('ssh_key_file') if ssh_info else None
-    )
-
-    if not data.checkdb():
-        raise RuntimeError("巡检执行失败")
-
-    # SQL Server 的 _save_report 会自动生成报告
-    if not data.report_path or not os.path.exists(data.report_path):
-        raise RuntimeError("报告生成失败")
-
-    # 保存巡检记录到 Pro 模块
-    _record_inspection('sqlserver', db_info, data.data, data.report_path)
-
-    return data.report_path, os.path.basename(data.report_path), data.data
+    reports_dir = str(paths.REPORTS_DIR)
+    os.makedirs(reports_dir, exist_ok=True)
+    timestamp = datetime.now().strftime('%Y%m%d_%H%M%S')
+    file_name = _report_filename("SQL Server巡检报告", db_info, timestamp)
+    ofile = os.path.join(reports_dir, file_name)
+    data = mod.getData(db_info['host'], db_info['port'], db_info['user'], db_info['password'],
+                       database=db_info.get('database'), ssh_info=ssh_info)
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
+    _record_inspection('sqlserver', db_info, ret, ofile)
+    return ofile, file_name, ret
 
 
 def run_tidb(db_info, inspector_name, ssh_info=None):
@@ -557,23 +483,7 @@ def run_tidb(db_info, inspector_name, ssh_info=None):
         db_info.get('template_id'),
         db_info.get('database')
     )
-    if data is None or data.conn_db2 is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
-    # 保存巡检记录到 Pro 模块
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
     _record_inspection('tidb', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -607,22 +517,7 @@ def run_ivorysql(db_info, inspector_name, ssh_info=None):
         ssh_info=ssh_info or {},
         label=db_info.get('label')
     )
-    if data is None or data.conn_db2 is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
     _record_inspection('ivorysql', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -657,23 +552,7 @@ def run_halodb(db_info, inspector_name, ssh_info=None):
         label=db_info.get('label'),
         template_id=db_info.get('template_id')
     )
-    if data is None or data.conn_db2 is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
-    # 保存巡检记录到 Pro 模块
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile, 'conn_db2')
     _record_inspection('halodb', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -698,22 +577,7 @@ def run_yashandb(db_info, inspector_name, ssh_info=None):
         db_info['user'], db_info['password'],
         ssh_info or {}
     )
-    if data is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile)
     _record_inspection('yashandb', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -743,18 +607,20 @@ def run_gbase(db_info, inspector_name, ssh_info=None):
         db_info['host'], db_info['port'], db_info['user'], db_info['password'],
         db_info.get('database'), ssh_info
     )
-    ok, ver = inspector.connect()
-    if not ok:
-        print(f"[GBase] 连接失败: {ver}")
-        sys.exit(1)
-    inspector.collect_data()
-    inspector_name = inspector_name or 'DBCheck'
-    template_id = db_info.get('template_id')
-    if template_id:
-        inspector.template_id = template_id
-    ret = inspector.generate_report(output_file, inspector_name)
-    if not ret:
-        _raise_report_failure(inspector)
+    try:
+        ok, ver = inspector.connect_for_inspection()
+        if not ok:
+            raise RuntimeError(f"GBase 连接失败: {ver}")
+        inspector.collect_data()
+        inspector_name = inspector_name or 'DBCheck'
+        template_id = db_info.get('template_id')
+        if template_id:
+            inspector.template_id = template_id
+        ret = inspector.generate_report(output_file, inspector_name)
+        if not ret:
+            _raise_report_failure(inspector)
+    finally:
+        close_inspection_sessions(inspector)
 
     _record_inspection('gbase', db_info, ret, output_file)
     return output_file, file_name, ret
@@ -781,22 +647,7 @@ def run_kingbase(db_info, inspector_name, ssh_info=None):
         db_info.get('database', 'kingbase'),
         ssh_info or {}
     )
-    if data is None:
-        raise RuntimeError("无法建立数据库连接，请检查连接参数")
-
-    ret = data.checkdb('builtin')
-    if not ret:
-        raise RuntimeError("巡检执行失败（checkdb 返回空）")
-
-    ret.update({"co_name": [{'CO_NAME': db_info['label']}]})
-    ret.update({"port": [{'PORT': db_info['port']}]})
-    ret.update({"ip": [{'IP': db_info['host']}]})
-
-    success = data.generate_report(ofile, inspector_name)
-
-    if not success:
-        _raise_report_failure(data)
-
+    ret = _collect_legacy_report(data, db_info, inspector_name, ofile)
     _record_inspection('kingbase', db_info, ret, ofile)
 
     return ofile, file_name, ret
@@ -851,8 +702,8 @@ def run_config_baseline(db_info, db_type, output_format='txt'):
     sys.path.insert(0, SCRIPT_DIR)
     from modules.inspection.config_baseline import get_config_baseline, format_config_baseline_report, generate_config_baseline_pdf_report    
     # 执行配置基线检查
-    report = get_config_baseline(db_type, conn)
-    conn.close()
+    with closing(conn):
+        report = get_config_baseline(db_type, conn)
     
     if output_format == 'pdf':
         file_name = _report_filename(f"{db_label}配置基线报告", db_info, timestamp, extension='.pdf')
@@ -922,8 +773,8 @@ def run_index_health(db_info, db_type, output_format='txt'):
     from modules.inspection.index_health import get_index_health, format_index_health_report, generate_index_health_pdf_report
     
     # 执行索引健康分析
-    report = get_index_health(db_type, conn)
-    conn.close()
+    with closing(conn):
+        report = get_index_health(db_type, conn)
     
     if output_format == 'pdf':
         file_name = _report_filename(f"{db_label}索引健康分析", db_info, timestamp, extension='.pdf')
@@ -1080,11 +931,12 @@ def main():
         print("-" * 50)
         
         try:
-            if args.check_config:
-                ofile, fname = run_config_baseline(db_info, args.type, args.output_format)
-            else:
-                ofile, fname = run_index_health(db_info, args.type, args.output_format)
-            
+            with inspection_lease(db_info, args.type):
+                if args.check_config:
+                    ofile, fname = run_config_baseline(db_info, args.type, args.output_format)
+                else:
+                    ofile, fname = run_index_health(db_info, args.type, args.output_format)
+
             print("-" * 50)
             print(f"✅ {mode}完成！")
             print(f"📄 报告路径: {ofile}")
@@ -1139,30 +991,32 @@ def main():
     print("-" * 50)
 
     try:
-        if args.type == 'mysql':
-            ofile, fname = run_mysql(db_info, args.inspector, ssh_info)
-        elif args.type == 'oceanbase':
-            ofile, fname = run_oceanbase(db_info, args.inspector, ssh_info)
-        elif args.type == 'pg':
-            ofile, fname = run_pg(db_info, args.inspector, ssh_info)
-        elif args.type == 'oracle':
-            ofile, fname = run_oracle_full(db_info, args.inspector, ssh_info)
-        elif args.type == 'sqlserver':
-            ofile, fname = run_sqlserver(db_info, args.inspector, ssh_info)
-        elif args.type == 'dm':
-            ofile, fname = run_dm(db_info, args.inspector, ssh_info)
-        elif args.type == 'tidb':
-            ofile, fname = run_tidb(db_info, args.inspector, ssh_info)
-        elif args.type == 'ivorysql':
-            ofile, fname = run_ivorysql(db_info, args.inspector, ssh_info)
-        elif args.type == 'halodb':
-            ofile, fname = run_halodb(db_info, args.inspector, ssh_info)
-        elif args.type == 'gbase':
-            ofile, fname = run_gbase(db_info, args.inspector, ssh_info)
-        elif args.type == 'yashandb':
-            ofile, fname = run_yashandb(db_info, args.inspector, ssh_info)
-        elif args.type == 'kingbase':
-            ofile, fname = run_kingbase(db_info, args.inspector, ssh_info)
+        endpoint = dict(db_info, ssh_host=args.ssh_host, ssh_tunnel=bool(args.ssh_host))
+        with inspection_lease(endpoint, args.type):
+            if args.type == 'mysql':
+                ofile, fname = run_mysql(db_info, args.inspector, ssh_info)
+            elif args.type == 'oceanbase':
+                ofile, fname = run_oceanbase(db_info, args.inspector, ssh_info)
+            elif args.type == 'pg':
+                ofile, fname = run_pg(db_info, args.inspector, ssh_info)
+            elif args.type == 'oracle':
+                ofile, fname = run_oracle_full(db_info, args.inspector, ssh_info)
+            elif args.type == 'sqlserver':
+                ofile, fname = run_sqlserver(db_info, args.inspector, ssh_info)
+            elif args.type == 'dm':
+                ofile, fname = run_dm(db_info, args.inspector, ssh_info)
+            elif args.type == 'tidb':
+                ofile, fname = run_tidb(db_info, args.inspector, ssh_info)
+            elif args.type == 'ivorysql':
+                ofile, fname = run_ivorysql(db_info, args.inspector, ssh_info)
+            elif args.type == 'halodb':
+                ofile, fname = run_halodb(db_info, args.inspector, ssh_info)
+            elif args.type == 'gbase':
+                ofile, fname = run_gbase(db_info, args.inspector, ssh_info)
+            elif args.type == 'yashandb':
+                ofile, fname = run_yashandb(db_info, args.inspector, ssh_info)
+            elif args.type == 'kingbase':
+                ofile, fname = run_kingbase(db_info, args.inspector, ssh_info)
 
 
         print("-" * 50)

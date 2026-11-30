@@ -4,9 +4,21 @@
 """巡检只读查询、资源边界与同端点执行互斥。"""
 
 
+import hashlib
+import json
+import logging
+import os
 import re
+import sqlite3
 import threading
 import time
+import uuid
+from contextlib import ExitStack, closing, contextmanager
+from urllib.parse import urlsplit
+
+import psutil
+
+from modules.core import paths
 from modules.core.data_security import assert_readonly_sql
 from modules.core.dbapi_compat import fetch_rows
 from modules.driver_registry import db_family, normalize_db_type
@@ -15,8 +27,10 @@ QUERY_TIMEOUT_SECONDS = 15
 ROW_LIMIT = 1000
 CELL_LIMIT = 16384
 LEASE_WAIT_SECONDS = 30
+SESSION_BACKOFF_SECONDS = 60
 COLLECTION_TIMEOUT_SECONDS = 120
 _lease_state = threading.local()
+_log = logging.getLogger(__name__)
 
 
 class UnsafeInspectionSQL(ValueError):
@@ -522,99 +536,224 @@ def guarded_connection(connection, kind, **limits):
     )
 
 
+def close_inspection_sessions(data, connection_attr=None):
+    """Close the live session, which may have replaced the wrapper's initial handle."""
+    if data is None:
+        return
+    inspector = getattr(data, 'inspector', data)
+    for owner in (data, inspector):
+        for method in ('disconnect', 'close'):
+            if callable(getattr(type(owner), method, None)):
+                try:
+                    getattr(owner, method)()
+                except Exception:
+                    _log.warning('关闭巡检会话失败', exc_info=True)
+                return
+
+    for owner, name in ((inspector, 'conn'), (inspector, 'client'),
+                        (data, connection_attr or 'conn')):
+        connection = getattr(owner, name, None)
+        if connection is not None and callable(getattr(connection, 'close', None)):
+            try:
+                connection.close()
+            except Exception:
+                _log.warning('关闭巡检会话失败', exc_info=True)
+            return
+
+
+def connect_inspector(inspector):
+    """Reuse the authenticated session across the adapter and collector."""
+    if inspector.conn is not None:
+        version = (getattr(inspector, '_inspection_login_version', None)
+                   or getattr(inspector, '_server_version', None))
+        if version is None:
+            rows = inspector.context.get('version') or []
+            if rows and isinstance(rows[0], dict):
+                version = rows[0].get('VERSION') or rows[0].get('version')
+        return True, version or ''
+    try:
+        ok, version = inspector.connect()
+    except BaseException as error:
+        close_inspection_sessions(inspector)
+        inspector.conn = None
+        record_current_session_limit(error)
+        raise
+    if ok:
+        inspector._inspection_login_version = version
+    else:
+        close_inspection_sessions(inspector)
+        inspector.conn = None
+        record_current_session_limit(version)
+    return ok, version
+
+
+class DatabaseSessionDeferred(TimeoutError):
+    """This operation must wait for admission or server capacity."""
+
+
+_SESSION_LIMIT = re.compile(
+    r'\b(?:ORA-00018|ORA-00020|ORA-02391|SQL1040N)\b'
+    r'|\bSQLSTATE[=: \[\\"\']*53300\b|\(17809\)|\bMsg 17809\b'
+    r'|\((?:1040|1203),|too many (?:clients|connections|sessions)'
+    r'|remaining connection slots are reserved'
+    r'|max number of clients reached'
+    r'|(?:exceed(?:ed|s)?|reached) (?:the )?(?:maximum|limit) (?:number )?of (?:connections|sessions)'
+    r'|(?:max_user_connections|simultaneous connections).*(?:exceed|limit|current value)'
+    r'|(?:超过|超出|达到).{0,12}(?:最大会话数|最大连接数)',
+    re.IGNORECASE,
+)
+
+
+def is_session_limit_error(error):
+    if not error or isinstance(error, DatabaseSessionDeferred):
+        return False
+    if not isinstance(error, str):
+        if any(getattr(error, field, None) == '53300' for field in ('pgcode', 'sqlstate')):
+            return True
+        if getattr(error, 'args', ())[:1] in ((1040,), (1203,), (17809,)):
+            return True
+    message = str(error)
+    # A local deferral must not renew its own backoff on every polling round.
+    return '已暂停' not in message and bool(_SESSION_LIMIT.search(message))
+
+
 def inspection_endpoint(info, kind=None):
-    import hashlib
-    import json
+    """Identify the configured server independently of account, database and driver."""
+    host = str(info.get('host') or info.get('ip') or '').strip()
+    port = int(info.get('port') or 0)
+    jdbc = str(info.get('jdbc_url') or '').strip()
+    if jdbc:
+        # Oracle Thin uses @; most other JDBC drivers, including SQL Server, use //.
+        address = re.search(r'(?://|@)([^/;?]+)', jdbc)
+        if address:
+            try:
+                endpoint = urlsplit('//' + address[1].split(',', 1)[0])
+                if endpoint.hostname:
+                    host, port = endpoint.hostname, endpoint.port or port
+            except ValueError:
+                # Some driver-specific descriptors (TNS, named instances) are opaque.
+                pass
+    if (kind or info.get('db_type')) == 'redis-cluster' and info.get('seed_nodes'):
+        seed = str(info['seed_nodes']).split(',', 1)[0].strip()
+        try:
+            endpoint = urlsplit('//' + seed)
+            if endpoint.hostname:
+                host, port = endpoint.hostname, endpoint.port or port
+        except ValueError:
+            pass
+    host = host.strip('[]').rstrip('.').lower()
+    if host in {'localhost', '::1', '127.0.0.1'}:
+        ssh_host = str(info.get('ssh_host') or '').strip().rstrip('.').lower()
+        host = ssh_host if info.get('ssh_tunnel') and ssh_host else '127.0.0.1'
+    return hashlib.sha256(json.dumps([host, port]).encode()).hexdigest()
 
-    host = str(info.get("host") or info.get("ip") or "").strip().lower()
-    if host in {'localhost', '::1', '[::1]'}:
-        host = '127.0.0.1'
-    value = [
-        db_family(kind or info.get("db_type") or info.get("_db_type") or ""),
-        str(info.get("ssh_host") or "") if info.get("ssh_tunnel") else "",
-        host,
-        int(info.get("port") or 0),
-    ]
-    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+def _lease_db():
+    return paths.DATA_DIR / 'inspection_leases.db'
 
 
-from contextlib import contextmanager
+def record_session_limit(info, kind, error):
+    """Share a confirmed server-side connection refusal with other operations."""
+    _record_session_limit(inspection_endpoint(info, kind), error)
+
+
+def record_current_session_limit(error):
+    """Record the failure against the current operation's original endpoint."""
+    held = getattr(_lease_state, 'held', ())
+    if held:
+        _record_session_limit(held[-1], error)
+
+
+def _record_session_limit(key, error):
+    if not is_session_limit_error(error):
+        return
+    try:
+        with closing(sqlite3.connect(_lease_db(), timeout=2)) as db, db:
+            db.execute(
+                'INSERT OR REPLACE INTO session_backoff VALUES (?, ?)',
+                (key, time.time() + SESSION_BACKOFF_SECONDS),
+            )
+    except sqlite3.Error:
+        _log.warning('无法记录数据库连接退避状态', exc_info=True)
 
 
 @contextmanager
-def inspection_lease(info, kind):
-    """Share one endpoint lease across nested calls on the same execution thread."""
+def inspection_lease(info, kind, *, wait=None):
+    """Hold admission until connections and workers owned by this operation are closed."""
     key = inspection_endpoint(info, kind)
-    held = getattr(_lease_state, 'held', set())
+    held = getattr(_lease_state, 'held', ())
     if key in held:
         yield
         return
-    with _acquire_inspection_lease(info, kind):
-        _lease_state.held = held | {key}
+    wait = LEASE_WAIT_SECONDS if wait is None else wait
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(_acquire_inspection_lease(key, wait))
+        except sqlite3.Error as error:
+            raise DatabaseSessionDeferred('无法确认数据库连接配额，本次操作已跳过') from error
+        _lease_state.held = (*held, key)
         try:
             yield
+        except Exception as error:
+            record_session_limit(info, kind, error)
+            raise
         finally:
             _lease_state.held = held
 
 
 @contextmanager
-def _acquire_inspection_lease(info, kind):
-    """同一配置端点仅运行一条巡检链，退出进程的租约可回收。"""
-    import sqlite3
-    import os
-    import psutil
-    import uuid
-    import time
-    from modules.core import paths
-
-    key = inspection_endpoint(info, kind)
+def _acquire_inspection_lease(key, wait):
+    """Use the existing cross-process lease registry for all database operations."""
     token = uuid.uuid4().hex
-    deadline = time.monotonic() + LEASE_WAIT_SECONDS
-    database = paths.DATA_DIR / "inspection_leases.db"
-    database.parent.mkdir(parents=True, exist_ok=True)
+    deadline = time.monotonic() + wait
+    database = _lease_db()
+    try:
+        database.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as error:
+        raise DatabaseSessionDeferred('无法确认数据库连接配额，本次操作已跳过') from error
+    pid = os.getpid()
+    started = psutil.Process(pid).create_time()
     while True:
-        db = sqlite3.connect(database, timeout=5)
-        try:
+        with closing(sqlite3.connect(database, timeout=2)) as db, db:
             db.execute(
-                "CREATE TABLE IF NOT EXISTS inspection_leases(endpoint TEXT PRIMARY KEY,pid INTEGER,started REAL,token TEXT)"
+                'CREATE TABLE IF NOT EXISTS inspection_leases(endpoint TEXT PRIMARY KEY,pid INTEGER,started REAL,token TEXT)'
             )
-            db.execute("BEGIN IMMEDIATE")
+            db.execute(
+                'CREATE TABLE IF NOT EXISTS session_backoff(endpoint TEXT PRIMARY KEY,expires REAL)'
+            )
+            db.execute('BEGIN IMMEDIATE')
+            backoff = db.execute(
+                'SELECT expires FROM session_backoff WHERE endpoint=?', (key,)
+            ).fetchone()
+            if backoff and backoff[0] > time.time():
+                raise DatabaseSessionDeferred('数据库会话已达上限，已暂停建立新连接，请稍后重试')
+
             current = db.execute(
-                "SELECT pid,started FROM inspection_leases WHERE endpoint=?", (key,)
+                'SELECT pid,started FROM inspection_leases WHERE endpoint=?', (key,)
             ).fetchone()
             alive = False
             if current:
                 try:
-                    alive = (
-                        abs(psutil.Process(current[0]).create_time() - current[1])
-                        < 0.01
-                    )
-                except (psutil.Error, ValueError):
+                    alive = abs(psutil.Process(current[0]).create_time() - current[1]) < 0.01
+                except psutil.AccessDenied:
+                    alive = True
+                except (psutil.NoSuchProcess, ValueError):
                     pass
             if not alive:
-                db.execute(
-                    "INSERT OR REPLACE INTO inspection_leases VALUES(?,?,?,?)",
-                    (key, os.getpid(), psutil.Process().create_time(), token),
-                )
-                db.commit()
+                db.execute('DELETE FROM session_backoff WHERE expires <= ?', (time.time(),))
+                db.execute('INSERT OR REPLACE INTO inspection_leases VALUES(?,?,?,?)',
+                           (key, pid, started, token))
                 break
-            db.rollback()
-        finally:
-            db.close()
-        if time.monotonic() >= deadline:
-            raise TimeoutError(
-                "该数据库已有巡检占用，等待30秒后停止本次执行，请错峰重试"
-            )
-        time.sleep(0.5)
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise DatabaseSessionDeferred('该数据库已有巡检、监控或连接测试在执行，本次操作已跳过')
+        time.sleep(min(0.5, remaining))
+
     try:
         yield
     finally:
-        db = sqlite3.connect(database, timeout=5)
         try:
-            db.execute(
-                "DELETE FROM inspection_leases WHERE endpoint=? AND token=?",
-                (key, token),
-            )
-            db.commit()
-        finally:
-            db.close()
+            with closing(sqlite3.connect(database, timeout=2)) as db, db:
+                db.execute('DELETE FROM inspection_leases WHERE endpoint=? AND token=?', (key, token))
+        except sqlite3.Error:
+            _log.error('数据库操作配额释放失败，已保留占用状态', exc_info=True)

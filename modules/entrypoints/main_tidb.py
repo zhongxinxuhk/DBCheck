@@ -13,11 +13,16 @@ TiDB 使用 MySQL 协议，可以用 pymysql 连接。
 使用方式：
     from modules.entrypoints.main_tidb import TiDBInspector
     inspector = TiDBInspector(host, port, user, password, database, ssh_info)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if ok:
         inspector.collect_data()
         inspector.generate_report(output_file, inspector_name)
 """
+
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 
 import os
 from modules.inspection.engine import BaseInspectionEngine
@@ -81,6 +86,8 @@ class TiDBInspector(BaseInspectionEngine):
 
         巡检子进程未 gevent monkey-patch，pymysql 原生调用安全。
         """
+        if not self._can_retry_with_native_driver(reason):
+            return False, reason
         try:
             import pymysql
             self.conn = pymysql.connect(
@@ -192,7 +199,7 @@ def getData(ip, port, user, password, ssh_info=None, template_id=None, database=
     新代码应该直接使用 TiDBInspector 类。
     """
     inspector = TiDBInspector(ip, port, user, password, database, ssh_info, template_id, driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         # 不再吞掉真实错误：直接抛出，由上层（web_ui.run_inspection_task / run_inspection.py）捕获并展示真实原因
         raise ConnectionError("TiDB 连接失败: " + str(ver))
@@ -226,7 +233,7 @@ def main():
     database = input(u"数据库名 [mysql]: ") or "mysql"
 
     inspector = TiDBInspector(host, port, user, password, database)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         print(u"连接失败: {}".format(ver)); return
     print(u"连接成功: {}".format(ver))

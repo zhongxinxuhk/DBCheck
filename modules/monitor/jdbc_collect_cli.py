@@ -185,6 +185,24 @@ def _query_batch(payload, options):
 
 def _collect(payload):
     profile = connection_profile(payload.get('source') or payload)
+    from modules.inspection.sql_safety import (
+        inspection_lease, is_session_limit_error, record_session_limit,
+    )
+
+    db_type = profile.get('db_type') or payload.get('db_type')
+    with inspection_lease(profile, db_type, wait=0):
+        result = _collect_with_lease(payload, profile)
+        errors = [result.get('err'), result.get('fatal')]
+        errors.extend(entry.get('error') for key, entry in result.items()
+                      if key.startswith('q') and isinstance(entry, dict))
+        for error in errors:
+            if is_session_limit_error(error):
+                record_session_limit(profile, db_type, error)
+                break
+        return result
+
+
+def _collect_with_lease(payload, profile):
     if payload.get('db_type') == 'gbase8a':
         from modules.db_types.gbase8a_connections import (
             check_cooldown, connection_endpoint, cooldown_file,

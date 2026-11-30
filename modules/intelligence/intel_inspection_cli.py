@@ -39,6 +39,11 @@ oracle_jdbc 这类依赖 JPype 在**当前进程内**启动 JVM 的数据源，J
     }
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 import json
 import os
 import sys
@@ -134,18 +139,20 @@ def main(argv=None):
     inspector_name = payload.get('inspector_name') or 'Jack'
     template_id = payload.get('template_id')
 
-    # TCP 预检：自定义 jdbc_url 可能指向多主机/故障转移，此时跳过预检
-    _kw = instance.get('jdbc_url')
-    if not _kw:
-        _preflight_err = _tcp_preflight(
-            instance.get('host') or instance.get('ip'), instance.get('port'))
-        if _preflight_err:
-            _emit({"ok": False, "error": _preflight_err, "auto_analyze": []})
-            return 0
-
     try:
+        from modules.inspection.sql_safety import DatabaseSessionDeferred, inspection_lease
         from modules.intelligence.inspection_runner import _run_target_inspection_inline
-        result = _run_target_inspection_inline(db_type, instance, inspector_name, template_id)
+
+        with inspection_lease(instance, db_type):
+            # Custom JDBC URLs can contain more than one address.
+            if not instance.get('jdbc_url'):
+                error = _tcp_preflight(instance.get('host') or instance.get('ip'), instance.get('port'))
+                if error:
+                    _emit({"ok": False, "error": error, "auto_analyze": []})
+                    return 0
+            result = _run_target_inspection_inline(db_type, instance, inspector_name, template_id)
+    except DatabaseSessionDeferred as error:
+        result = {"ok": False, "error": str(error), "auto_analyze": [], "db_type": db_type}
     except Exception as e:  # noqa: BLE001
         import traceback
         result = {

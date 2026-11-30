@@ -319,6 +319,7 @@ def connect_sqlserver(data, *, timeout=None):
     login_timeout = max(1, int(timeout or 5))
     query_timeout = max(1, int(timeout or 15))
     tunnel=None
+    connection=None
     try:
         host,port,tunnel=tunnel_endpoint(data)
         if host or is_loopback_endpoint(data):
@@ -333,6 +334,7 @@ def connect_sqlserver(data, *, timeout=None):
                                      autocommit=False,use_mars=False,appname='DBPulse')
             return TunnelConnection(connection,tunnel) if tunnel else connection
         import pyodbc
+        pyodbc.pooling = False
         if 'ODBC Driver 18 for SQL Server' not in pyodbc.drivers():
             raise ValueError('请安装ODBC Driver 18，或配置数据库主机的SSH加密隧道')
         quote=lambda value:'{'+str(value).replace('}','}}')+'}'
@@ -343,6 +345,13 @@ def connect_sqlserver(data, *, timeout=None):
                                   timeout=login_timeout,autocommit=False)
         connection.timeout=query_timeout
         return connection
-    except Exception:
-        if tunnel:tunnel.close()
+    except BaseException:
+        from contextlib import suppress
+
+        if connection is not None:
+            with suppress(Exception):
+                connection.close()
+        if tunnel is not None:
+            with suppress(Exception):
+                tunnel.close()
         raise

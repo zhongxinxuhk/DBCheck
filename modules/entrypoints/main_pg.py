@@ -10,7 +10,7 @@ PostgreSQL 数据库巡检模块 - 基于 BaseInspectionEngine 重构版本
 使用方式：
     from modules.entrypoints.main_pg import PostgreSQLInspector
     inspector = PostgreSQLInspector(host, port, user, password, database, ssh_info)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if ok:
         inspector.collect_data()
         inspector.generate_report(output_file, inspector_name)
@@ -106,6 +106,8 @@ class PostgreSQLInspector(BaseInspectionEngine):
 
         巡检子进程未 gevent monkey-patch，psycopg2 原生调用安全。
         """
+        if not self._can_retry_with_native_driver(reason):
+            return False, reason
         try:
             import psycopg2
             self.conn = psycopg2.connect(
@@ -134,7 +136,7 @@ def getData(ip, port, user, password, database='postgres', ssh_info=None, label=
     新代码应该直接使用 PostgreSQLInspector 类。
     """
     inspector = PostgreSQLInspector(ip, port, user, password, database, ssh_info, template_id, driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
     # 为了兼容旧代码，返回一个对象，其中包含 conn_db2 属性
@@ -168,7 +170,7 @@ def main():
     database = input(u"数据库名 [postgres]: ") or "postgres"
 
     inspector = PostgreSQLInspector(host, port, user, password, database)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         print(u"连接失败: {}".format(ver))
         return

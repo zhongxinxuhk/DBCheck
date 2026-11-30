@@ -576,6 +576,7 @@ class MetricsCollector:
                 'serverSelectionTimeoutMS': 5000,
                 'connectTimeoutMS': 5000,
                 'socketTimeoutMS': 10000,
+                'maxPoolSize': 1,
             }
             if tls:
                 kwargs['tls'] = True
@@ -1711,6 +1712,31 @@ class MetricsCollector:
             snapshot['status'] = 'cooldown'
             return snapshot
 
+        from modules.inspection.sql_safety import (
+            DatabaseSessionDeferred, inspection_lease, record_session_limit,
+        )
+
+        try:
+            with inspection_lease(inst, db_type, wait=0):
+                if not self._collect_database(inst, db_type, inst_id, snapshot):
+                    self._on_fail(inst_id)
+                    return snapshot
+                record_session_limit(inst, db_type, snapshot.get('error') or snapshot.get('deep_error'))
+        except DatabaseSessionDeferred as error:
+            snapshot.update(available=False, status='deferred', error=str(error))
+            self._attach_host(snapshot, inst_id, inst)
+            return snapshot
+
+        # 宿主资源与数据库可用性解耦：无论 DB 连接成功还是失败（含连接异常），
+        # 均采集宿主指标，修复社区版 DB 不可达实例「宿主资源」面板显示「暂无宿主数据」。
+        self._attach_host(snapshot, inst_id, inst)
+        if snapshot['available']:
+            self._on_success(inst_id)
+        else:
+            self._on_fail(inst_id)
+        return snapshot
+
+    def _collect_database(self, inst, db_type, inst_id, snapshot):
         tunneled = bool(inst.get('ssh_tunnel'))
         isolated = (tunneled or db_type in JVM_METRICS_DB_TYPES
                     or self._jdbc_metrics_driver(inst, db_type))
@@ -1720,8 +1746,7 @@ class MetricsCollector:
             up, latency = self._tcp_probe(host, port)
             snapshot.update(available=bool(up), latency_ms=latency, latency_source='tcp_probe')
             if not up:
-                self._on_fail(inst_id)
-                return snapshot
+                return False
 
         conn = None
         try:
@@ -1742,22 +1767,21 @@ class MetricsCollector:
                     metrics = self._collect_deep(db_type, conn)
                     snapshot.update(metrics)
                     self._compute_rates(inst_id, db_type, snapshot, metrics)
-        except Exception as e:
-            snapshot['error'] = str(e)[:200]
+        except Exception as error:
+            from modules.inspection.sql_safety import is_session_limit_error
+
+            if is_session_limit_error(error):
+                snapshot['available'] = False
+                snapshot['error'] = '数据库会话已达上限（too many connections）'
+            else:
+                snapshot['error'] = str(error)[:200]
         finally:
-            if conn:
+            if conn is not None:
                 try:
                     conn.close()
                 except Exception:
                     pass
-        # 宿主资源与数据库可用性解耦：无论 DB 连接成功还是失败（含连接异常），
-        # 均采集宿主指标，修复社区版 DB 不可达实例「宿主资源」面板显示「暂无宿主数据」。
-        self._attach_host(snapshot, inst_id, inst)
-        if snapshot['available']:
-            self._on_success(inst_id)
-        else:
-            self._on_fail(inst_id)
-        return snapshot
+        return True
 
     # ── 一轮采集（被调度器调用）──
     def tick(self) -> list:

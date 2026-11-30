@@ -15,6 +15,11 @@ Redis 集群巡检插件 v1.0
   - 风险分析复用 pro/rule_engine（pro/rules/builtin/redis-cluster.yaml）
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
+
 import os
 import sys
 import json
@@ -104,6 +109,7 @@ class RedisClusterInspector(RedisCommonMixin, BaseInspectionEngine):
                 password=self.password or None,
                 decode_responses=True,
                 socket_timeout=10,
+                max_connections=1,
                 require_full_coverage=False,  # redis>=8 重命名自 skip_full_coverage_check（允许槽未全分配）
                 encoding_errors='replace',
                 protocol=2,  # 强制 RESP2，兼容老版本/代理后端
@@ -146,6 +152,11 @@ class RedisClusterInspector(RedisCommonMixin, BaseInspectionEngine):
             return False, version
         except Exception as e:
             return False, str(e)
+        finally:
+            from modules.inspection.sql_safety import close_inspection_sessions
+
+            close_inspection_sessions(self)
+            self.client = None
 
     # ════════════════════════════════════════════════
     # 模板 / 章节（兜底）

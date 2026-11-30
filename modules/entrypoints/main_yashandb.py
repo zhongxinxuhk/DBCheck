@@ -4,6 +4,10 @@
 # Copyright 2025-2026 fiyo (Jack Ge) <sdfiyon@gmail.com>
 # Author: fiyo (Jack Ge) - https://github.com/fiyo/DBCheck
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 from modules.config.version import __version__ as VER
 from i18n import get_lang, t as _t
 from modules.inspection.engine import BaseInspectionEngine
@@ -29,7 +33,7 @@ def getData(ip, port, user, password, ssh_info=None, db_name=None, template_id=N
     原有 API - 创建 YashanDbInspector 实例
     """
     inspector = YashanDbInspector(ip, port, user, password, db_name, ssh_info, template_id, driver_version)
-    ok, ver = inspector.connect()
+    ok, ver = inspector.connect_for_inspection()
     if not ok:
         return None
 
@@ -141,6 +145,8 @@ class YashanDbInspector(BaseInspectionEngine):
 
     def _connect_native(self, reason=''):
         """回退：yasdb 原生驱动（pip install yasdb）。"""
+        if not self._can_retry_with_native_driver(reason):
+            return False, reason
         try:
             if yashandb_driver is None:
                 return False, (f'{reason}；且未安装 yasdb（pip install yasdb），'
@@ -206,7 +212,7 @@ def main_cli():
         ssh_info=ssh_info
     )
 
-    ok, version = inspector.connect()
+    ok, version = inspector.connect_for_inspection()
     if not ok:
         print(_t("yashandb_conn_fail_exit"))
         sys.exit(1)
@@ -242,7 +248,7 @@ def main(host=None, port=None, user=None, password=None, output=None, ssh_info=N
         ssh_info=ssh_info
     )
 
-    ok, version = inspector.connect()
+    ok, version = inspector.connect_for_inspection()
     if not ok:
         print(u"连接失败: {}".format(version))
         return

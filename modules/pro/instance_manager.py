@@ -1076,6 +1076,22 @@ class InstanceManager:
         if not inst:
             return {'ok': False, 'message': '实例不存在'}
 
+        from modules.inspection.sql_safety import (
+            DatabaseSessionDeferred, inspection_lease, record_session_limit,
+        )
+
+        profile = inst.to_dict()
+        db_type = inst.db_type.lower()
+        try:
+            with inspection_lease(profile, db_type, wait=0):
+                result = self._test_connection(inst, instance_id)
+                if not result.get('ok'):
+                    record_session_limit(profile, db_type, result.get('error') or result.get('message'))
+                return result
+        except DatabaseSessionDeferred as error:
+            return {'ok': False, 'message': str(error)}
+
+    def _test_connection(self, inst, instance_id):
         password = _decrypt_pwd(inst.password)
         db_type = inst.db_type.lower()
 
@@ -1333,23 +1349,29 @@ class InstanceManager:
                             except TypeError:
                                 engine = engine_class(
                                     inst.host, inst.port, inst.user, password)
-                            # 尝试调用连接测试方法
-                            if hasattr(engine, 'test_connection'):
-                                return engine.test_connection(inst)
-                            elif hasattr(engine, 'connect'):
-                                # 尝试连接，成功则关闭并返回成功
-                                try:
-                                    conn = engine.connect()
-                                    if conn:
-                                        if hasattr(conn, 'close'):
-                                            conn.close()
-                                        return {'ok': True, 'message': '连接成功 (插件 %s)' % db_type}
-                                    else:
-                                        return {'ok': False, 'message': '连接失败: 插件返回空连接'}
-                                except Exception as conn_e:
-                                    return {'ok': False, 'message': '连接失败: %s' % str(conn_e)}
-                            else:
-                                return {'ok': False, 'message': '插件 %s 不支持连接测试' % db_type}
+                            from modules.inspection.sql_safety import close_inspection_sessions
+
+                            try:
+                                if hasattr(engine, 'test_connection'):
+                                    ok, message = engine.test_connection()
+                                    return {'ok': bool(ok), 'message': message}
+                                if not hasattr(engine, 'connect'):
+                                    return {'ok': False, 'message': '插件 %s 不支持连接测试' % db_type}
+                                connected = engine.connect()
+                                if isinstance(connected, tuple):
+                                    ok, message = connected
+                                    return {'ok': bool(ok), 'message': message}
+                                if (
+                                    callable(getattr(connected, 'close', None))
+                                    and connected is not getattr(engine, 'conn', None)
+                                    and connected is not getattr(engine, 'client', None)
+                                ):
+                                    connected.close()
+                                if connected:
+                                    return {'ok': True, 'message': '连接成功 (插件 %s)' % db_type}
+                                return {'ok': False, 'message': '连接失败: 插件返回空连接'}
+                            finally:
+                                close_inspection_sessions(engine)
             except Exception as plugin_e:
                 return {'ok': False, 'message': '插件连接测试失败: %s' % str(plugin_e)}
             
