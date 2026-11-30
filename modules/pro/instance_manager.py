@@ -1265,15 +1265,13 @@ class InstanceManager:
                 return {'ok': True, 'message': '连接成功 (KingbaseES %s:%d)' % (_orig_host, _orig_port)}
 
             elif db_type == 'gbase8a':
-                from modules.entrypoints.main_gbase8a import GBase8aInspector
+                from modules.db_types.connection_tests import test_gbase8a_connection
+
                 options = self.get_instance_decrypted(instance_id)
                 if options is None:
                     return {'ok': False, 'message': '实例不存在'}
-                checker = GBase8aInspector(options['host'], options['port'], options['user'],
-                                           options['password'], options.get('database'), options)
-                ok,version=checker.connect()
-                if checker.conn:checker.conn.close()
-                return {'ok':ok,'message':version}
+                ok, version = test_gbase8a_connection(options)
+                return {'ok': ok, 'message': version}
             elif db_type == 'gbase':
                 try:
                     import pymysql

@@ -793,7 +793,10 @@ class MonitorEngine:
             # 监控只取集群级 STATUS/PROCESSLIST，不绑定虚拟集群，故不传
             # database/schema 触发 USE VC / select_db。
             from modules.db_types.compatibility import connect_gbase8a
+            from modules.db_types.gbase8a_connections import connection_endpoint
+
             options = dict(inst)
+            options.setdefault('_gbase8a_endpoint', connection_endpoint(inst))
             options.update(host=host, port=port, password=password,
                            database='', virtual_cluster='', schema='',
                            ssh_tunnel=False)

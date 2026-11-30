@@ -185,6 +185,12 @@ def _query_batch(payload, options):
 
 def _collect(payload):
     profile = connection_profile(payload.get('source') or payload)
+    if payload.get('db_type') == 'gbase8a':
+        from modules.db_types.gbase8a_connections import (
+            check_cooldown, connection_endpoint, cooldown_file,
+        )
+        profile['_gbase8a_endpoint'] = connection_endpoint(profile)
+        check_cooldown(cooldown_file(profile))
     options, tunnel = prepare_db_endpoint(profile)
     try:
         if payload.get('nosql'):

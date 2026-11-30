@@ -19,7 +19,6 @@ from i18n import t as _t
 from modules.core import paths
 from modules.db_types.connection_tests import (
     test_dm_connection,
-    test_gbase8a_connection,
     test_gbase_connection,
     test_halodb_connection,
     test_ivorysql_connection,
@@ -483,12 +482,10 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
             db_name_default='YASHANDB',
         ),
         'gbase8a': dict(
-            module_name='main_gbase8a',connect_test=test_gbase8a_connection,
-            connect_test_args=lambda info:[{**info,'host':info['ip']}],
+            module_name='main_gbase8a',
             getdata_args=lambda info:([info['ip'],info['port'],info['user'],info['password']],
                                      {'database':info.get('database'),'template_id':template_id,
-                                      'ssh_info':{'tls_ca_file':info.get('tls_ca_file',''),
-                                                  'gbase8a_allow_plaintext':info.get('gbase8a_allow_plaintext',0)}}),
+                                      'raise_on_error':True}),
             conn_attr='conn_db2',smart_analyze='smart_analyze_gbase8a',
             filename_key='webui.gbase8a_report_filename',history_db_type='gbase8a',instance_prefix='gbase8a',
             error_task_name='GBase 8a MPP',log_start_key='webui.log_gbase8a_start',err_module_key='webui.err_gbase8a_module',
@@ -582,6 +579,7 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
     _emit('inspection_step', {'step': 0, 'msg': _t('webui.log_connecting').format(ts=_ts(), host=db_info['ip'], port=db_info['port'])})
 
     _tunnel = None      # SSH 本地端口转发（若配置了 SSH）
+    data = None
     conn_info: dict = db_info  # 实际用于建连的参数（隧道场景下主机/端口会被改写）
     # 子进程巡检（jdbc_inspection_cli）已提前建好隧道并通过 _conn_ip/_conn_port
     # 传入，此时直接复用，避免在建好的隧道上再套一层隧道。
@@ -619,11 +617,15 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
                                       '本机回环而非 SSH 服务器。堡垒机/内网映射场景请开启'
                                       '「通过 SSH 隧道连接数据库」。'})
 
-        ok, ver = cfg['connect_test'](*cfg['connect_test_args'](conn_info))
-        if not ok:
-            raise RuntimeError(_t('webui.err_db_connect').format(ver=ver))
-        _emit('log', {'msg': _t('webui.log_connected').format(ts=_ts(), ver=ver)})
-        _emit('inspection_step', {'step': 1, 'msg': _t('webui.log_executing_sql').format(ts=_ts())})
+        def _emit_connected(version):
+            _emit('log', {'msg': _t('webui.log_connected').format(ts=_ts(), ver=version)})
+            _emit('inspection_step', {'step': 1, 'msg': _t('webui.log_executing_sql').format(ts=_ts())})
+
+        if db_type != 'gbase8a':
+            ok, ver = cfg['connect_test'](*cfg['connect_test_args'](conn_info))
+            if not ok:
+                raise RuntimeError(_t('webui.err_db_connect').format(ver=ver))
+            _emit_connected(ver)
 
         # SSH
         # 透传 ssh_tunnel 与 _tunnel_ready：插件层（clickhouse_jdbc 等）据此判断
@@ -636,8 +638,14 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
                 'ssh_key_password', 'ssh_ebpf', 'ssh_tunnel', '_tunnel_ready',
             ) if k in conn_info}
 
-        if db_type=='gbase8a':
-            ssh_info['tls_ca_file']=db_info.get('tls_ca_file','')
+        if db_type == 'gbase8a':
+            from modules.db_types.gbase8a_connections import connection_endpoint
+
+            ssh_info['_gbase8a_endpoint'] = connection_endpoint(db_info)
+            ssh_info['tls_ca_file'] = db_info.get('tls_ca_file', '')
+            for key in ('virtual_cluster', 'schema'):
+                if key in db_info:
+                    ssh_info[key] = db_info[key]
             # 明文直连开关必须随 ssh_info 一起下传；缺省 0 = 保持强制 TLS 校验
             ssh_info['gbase8a_allow_plaintext']=db_info.get('gbase8a_allow_plaintext',0)
 
@@ -681,6 +689,9 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
             if ssh_info:
                 _kw['ssh_info'] = ssh_info
             data = mod.getData(*_pos, **_kw)
+            if db_type == 'gbase8a':
+                ver = data.version
+                _emit_connected(ver)
 
             # 绑定调用者选择的数据源，避免同主机多库时台账和实例基线关联含糊。
             _target = getattr(data, 'inspector', data)
@@ -1043,6 +1054,8 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
             task['error_msg'] = str(e)
         print(f"[巡检] ===== 巡检任务结束（异常）：{_insp_name} ({_insp_host}) db_type={db_type} =====", flush=True)
     finally:
+        if db_type == 'gbase8a' and data is not None:
+            data.close()
         # 关掉 SSH 隧道（含失败路径），避免端口/连接泄漏
         if _tunnel is not None:
             try:

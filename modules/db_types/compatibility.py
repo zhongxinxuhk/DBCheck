@@ -235,6 +235,12 @@ def connect_gbase8a(data):
     import inspect
     import pymysql
     import ssl
+    from modules.db_types.gbase8a_connections import (
+        check_cooldown, cooldown_file, record_saturation,
+    )
+
+    marker = cooldown_file(data)
+    check_cooldown(marker)
     tunnel=None
     connection=None
     try:
@@ -293,13 +299,14 @@ def connect_gbase8a(data):
         if schema:
             connection.select_db(schema)
         return TunnelConnection(connection,tunnel) if tunnel else connection
-    except Exception:
-        try:
-            if connection is not None:
-                with suppress(Exception):
-                    connection.close()
-        finally:
-            if tunnel:
+    except BaseException as error:
+        if error.args[:1] == (1040,) and isinstance(error, pymysql.MySQLError):
+            record_saturation(marker)
+        if connection is not None:
+            with suppress(Exception):
+                connection.close()
+        if tunnel is not None:
+            with suppress(Exception):
                 tunnel.close()
         raise
 
