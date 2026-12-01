@@ -2372,6 +2372,8 @@ def build_word_report(db_info, os_data, check_results, db_version, ai_advice='',
     reading_context = dict(inspection_context or {})
     query_status = normalize_status_map(reading_context.get('_query_status'))
     reading_context['_query_status'] = query_status
+    reading_context['_metric_status'] = normalize_status_map(
+        reading_context.get('_metric_status'))
     if check_results.get('_collection_warnings'):
         reading_context['collection_status'] = 'incomplete'
     rule_index, _ = build_rule_index('oracle', reading_context)

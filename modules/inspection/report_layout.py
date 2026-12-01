@@ -5,6 +5,8 @@
 
 from collections import Counter
 
+from modules.core.data_security import normalize_status_entry, normalize_status_map
+
 from modules.inspection.report_insights import (
     COMMAND_DIAGNOSTICS, DIAGNOSTICS, GUIDANCE, PRODUCT_REFERENCES, RULE_CATEGORIES,
     build_rule_index, diagnostic_sql,
@@ -13,6 +15,7 @@ from modules.inspection.report_insights import (
 
 
 def metric_reading(doc, key, title, value, state, rules, lang, issues=()):
+    state = normalize_status_entry(state)
     outcome = metric_state(value, state, rules, matching_issue_states(issues, key, title))
     guidance = GUIDANCE[guidance_for(key, title)]
     lines = [
@@ -254,7 +257,8 @@ def format_inspection_report(doc, db_type, context, issues, lang='zh'):
     issues = sorted((issue for issue in issues if isinstance(issue, dict)),
                     key=lambda issue: risks.index(issue_state(issue)))
     counts = Counter(issue_state(issue) for issue in issues)
-    states = {**(context.get('_metric_status') or {}), **(context.get('_query_status') or {})}
+    states = {**normalize_status_map(context.get('_metric_status')),
+              **normalize_status_map(context.get('_query_status'))}
     pending = Counter(metric_state(context.get(key), state, by_key.get(key, ()))
                       for key, state in states.items())
     incomplete = (context.get('collection_status') == 'incomplete'

@@ -7,7 +7,7 @@ from dataclasses import dataclass
 import math
 import re
 
-from modules.core.data_security import assert_readonly_sql, redact
+from modules.core.data_security import assert_readonly_sql, normalize_status_entry, redact
 
 
 def localized(lang, zh, en):
@@ -248,6 +248,7 @@ def _observed(value):
 
 
 def metric_state(value, state, rules, finding_states=()):
+    state = normalize_status_entry(state)
     status = state.get('status')
     if status == 'not_applicable':
         return 'not_applicable'
