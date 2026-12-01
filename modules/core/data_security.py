@@ -181,6 +181,18 @@ def redact(value, *, mask_identity=False, preserve_network=False, key=''):
     return value
 
 
+def normalize_status_entry(state):
+    """Return one status entry as a dictionary for report consumers."""
+    if isinstance(state, Mapping):
+        return dict(state)
+    if isinstance(state, str):
+        return {'status': state}
+    if (isinstance(state, (list, tuple)) and len(state) == 1
+            and isinstance(state[0], Mapping)):
+        return dict(state[0])
+    return {}
+
+
 def normalize_status_map(raw):
     """Return a safe ``{key: status_dict}`` mapping for report metadata.
 
@@ -191,18 +203,7 @@ def normalize_status_map(raw):
     """
     if not isinstance(raw, Mapping):
         return {}
-    normalized = {}
-    for key, state in raw.items():
-        if isinstance(state, Mapping):
-            normalized[str(key)] = dict(state)
-        elif isinstance(state, str):
-            normalized[str(key)] = {'status': state}
-        elif (isinstance(state, (list, tuple)) and len(state) == 1
-              and isinstance(state[0], Mapping)):
-            normalized[str(key)] = dict(state[0])
-        else:
-            normalized[str(key)] = {}
-    return normalized
+    return {str(key): normalize_status_entry(state) for key, state in raw.items()}
 
 
 def redact_status_map(raw, *, mask_identity=False, preserve_network=False):

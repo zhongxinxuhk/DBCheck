@@ -26,6 +26,8 @@ import re
 import yaml
 from typing import Dict, List, Any, Optional, Tuple
 
+from modules.core.data_security import normalize_status_map
+
 
 # ── 允许在 condition 中安全调用的值方法（仅字符串/常用不可变方法，
 #    禁止任何危险属性/方法，如 __class__ / __bases__ / eval / exec 等）────────
@@ -708,7 +710,8 @@ def report_rule_evidence(rule, context, thresholds):
         return None
     values, derived = _rule_inputs(rule, context)
     triggered, error = _safe_eval(condition, context, {**thresholds, **values, **derived})
-    status = {**(context.get('_metric_status') or {}), **(context.get('_query_status') or {})}
+    status = {**normalize_status_map(context.get('_metric_status')),
+              **normalize_status_map(context.get('_query_status'))}
     complete = all(
         values[name] not in (None, '', '[REDACTED]', '[MASKED]')
         and (not isinstance(values[name], float) or math.isfinite(values[name]))

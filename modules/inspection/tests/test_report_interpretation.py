@@ -69,3 +69,18 @@ def test_report_does_not_call_unassessed_data_healthy():
     text = '\n'.join(p.text for p in doc.paragraphs)
     assert 'Overall assessment  Partial collection' in text
     assert 'Healthy within assessed scope' not in text
+
+
+def test_string_status_metadata_is_tolerated_by_shared_report_helpers():
+    assert metric_state([1], 'collected', []) == 'observe'
+    doc = Document()
+    metric_reading(doc, 'secret', '敏感项', [], '[REDACTED]', [], 'zh')
+    state = format_inspection_report(doc, 'mysql', {
+        '_query_status': {'password_expiry': '[REDACTED]'},
+        '_metric_status': {'password_expiry': '[REDACTED]'},
+    }, [])
+    assert state in {'partial', 'missing', 'healthy', 'observe'}
+    evidence = report_rule_evidence(
+        _rule(), {'storage': [{'pct': 90}], '_query_status': {'storage': 'collected'}},
+        {'tbs_limit': 85})
+    assert evidence['assessed']

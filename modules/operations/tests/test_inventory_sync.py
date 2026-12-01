@@ -274,6 +274,15 @@ class InventorySpecializedObservationTests(unittest.TestCase):
         })
         self.assertEqual(specialized, {})
 
+    def test_string_query_status_does_not_break_specialized_observation(self):
+        from modules.operations.inventory_sync import build_specialized_observation
+
+        specialized = build_specialized_observation({
+            'W17_users': [],
+            '_query_status': {'W17_users': 'error'},
+        })
+        self.assertEqual(specialized, {})
+
     def test_sqlserver_logical_file_names_are_recognized(self):
         from modules.operations.inventory_sync import build_specialized_observation
         specialized = build_specialized_observation({

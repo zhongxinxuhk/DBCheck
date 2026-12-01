@@ -358,6 +358,7 @@ class ReportFieldsTest(unittest.TestCase):
             {}, {}, {}, 'fixture-version',
             inspection_context={
                 '_query_status': {'H29_password_policy': '[REDACTED]'},
+                '_metric_status': {'password_policy': '[REDACTED]'},
             })
         self.assertIsNotNone(doc)
 

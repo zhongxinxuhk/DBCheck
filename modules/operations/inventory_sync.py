@@ -13,6 +13,8 @@ from __future__ import annotations
 import re
 from datetime import date, datetime, timezone
 
+from modules.core.data_security import normalize_status_map
+
 # 自动应用白名单。顺序仅用于展示和稳定的测试断言。
 AUTO_FIELDS = {
     "inventory_date",
@@ -200,7 +202,7 @@ def _account_score(key):
 
 def _collect_section(context, normalizer, scorer, name_key):
     candidates = []
-    query_status = context.get('_query_status') or {}
+    query_status = normalize_status_map(context.get('_query_status'))
     for key, rows in (context or {}).items():
         if not isinstance(key, str) or not isinstance(rows, list):
             continue

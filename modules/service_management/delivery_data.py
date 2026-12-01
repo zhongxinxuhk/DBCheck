@@ -9,7 +9,7 @@ import sqlite3
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from modules.core.data_security import redact
+from modules.core.data_security import normalize_status_map, redact
 from modules.inspection.basic_info import FIELD_ORDER
 from .catalog import all_items
 from .delivery_catalog import DELIVERABLES, WORKFLOW_KEYS
@@ -95,7 +95,7 @@ def request_options(data, assets):
 def sources_from_context(context):
     """Preserve native query names and their explicit execution status."""
     result = {}
-    statuses = context.get('_query_status') or {}
+    statuses = normalize_status_map(context.get('_query_status'))
     for key, value in context.items():
         if isinstance(value, list) and (value or key in statuses) and (not value or isinstance(value[0], dict)):
             status = statuses.get(key, {})
@@ -115,7 +115,8 @@ def sources_from_context(context):
             identity[key]=next(iter(rows[0].values()),None)
     if identity:
         result['inspection_identity']={'status':'collected','rows':[identity],'scope':'original_inspection_connection'}
-    cleaned=redact(result, mask_identity=True, preserve_network=True)
+    cleaned={key: redact(value, mask_identity=True, preserve_network=True, key='source')
+             for key, value in result.items()}
     # These fixed system-view queries are account inventory, not business-user query results.
     for key,value in (context.get('_owner_details') or {}).items():
         if isinstance(value,dict):

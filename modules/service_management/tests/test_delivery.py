@@ -203,6 +203,14 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.job(deliverables=['RUN'], run_id='missing')
 
+    def test_secret_named_source_keeps_status_structure(self):
+        result = sources_from_context({
+            'password_expiry': [],
+            '_query_status': {'password_expiry': 'collected'},
+        })
+        self.assertIsInstance(result['password_expiry'], dict)
+        self.assertEqual(result['password_expiry']['status'], 'collected')
+
     def test_full_collection_paginates_beyond_200(self):
         from modules.service_management.inspection import collect
         class Cursor:
