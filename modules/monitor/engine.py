@@ -49,6 +49,7 @@ _log = logging.getLogger('dbcheck.monitor')
 # 与 gevent hub 死锁，整个 Web UI 冻结）。每轮每实例只 spawn 一次子进程，
 # 一次跑完该实例全部采集 SQL（连接/慢查/性能计数/容量），结果缓存供本轮复用。
 JDBC_BATCH_TTL = 12.0        # 批量结果缓存时长（s），略短于采样间隔 15s
+JDBC_BATCH_CACHE_MAX = 32    # 最多保留的实例批量结果，防止大量实例长期占内存
 SLOW_FALLBACK_RECHECK = 300  # 依赖可能在运行中被安装或修复
 JDBC_BATCH_TIMEOUT = 90      # 子进程硬超时（含 JVM 冷启动 4~10s）
 
@@ -724,7 +725,38 @@ class MonitorEngine:
             runner = self._native_run_batch if native else self._jdbc_run_batch
             res = runner(inst, db_type, timeout, template_key=template_key)
             cache.update(ts=time.monotonic(), res=res, signature=signature)
-            return self._jdbc_pick(res, sql)
+            result = self._jdbc_pick(res, sql)
+        self._prune_jdbc_cache()
+        return result
+
+    def _prune_jdbc_cache(self):
+        """Drop expired and excess per-instance batch results.
+
+        The cache exists to share one driver round between monitor and screen
+        callers. It must not become a permanent per-instance result store: a
+        thousand instances would otherwise retain every row and error string
+        for the lifetime of the web process.
+        """
+        now = time.monotonic()
+        with self._lock:
+            for key, entry in list(self._jdbc_cache.items()):
+                lock = entry.get('lock')
+                if lock is not None and lock.locked():
+                    continue
+                if now - entry.get('ts', now) > JDBC_BATCH_TTL * 2:
+                    self._jdbc_cache.pop(key, None)
+            if len(self._jdbc_cache) <= JDBC_BATCH_CACHE_MAX:
+                return
+            candidates = []
+            for key, entry in list(self._jdbc_cache.items()):
+                lock = entry.get('lock')
+                if lock is not None and lock.locked():
+                    continue
+                candidates.append((entry.get('ts', 0), key))
+            for _, key in sorted(candidates):
+                if len(self._jdbc_cache) <= JDBC_BATCH_CACHE_MAX:
+                    break
+                self._jdbc_cache.pop(key, None)
 
     @staticmethod
     def _jdbc_pick(res, sql):
@@ -842,9 +874,12 @@ class MonitorEngine:
 
             options = dict(inst)
             options.setdefault('_gbase8a_endpoint', connection_endpoint(inst))
+            socket_timeout = max(1, int(timeout or 15))
             options.update(host=host, port=port, password=password,
                            database='', virtual_cluster='', schema='',
-                           ssh_tunnel=False)
+                           ssh_tunnel=False,
+                           connect_timeout=min(5, socket_timeout),
+                           read_timeout=socket_timeout, write_timeout=socket_timeout)
             if _tun is not None:
                 options['_tunnel_ready'] = True
             options['monitor_stream_results'] = True

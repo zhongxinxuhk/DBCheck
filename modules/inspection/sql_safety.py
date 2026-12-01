@@ -13,7 +13,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, suppress
 from urllib.parse import urlsplit
 
 import psutil
@@ -262,6 +262,7 @@ class InspectionCursor:
         self.remaining = self.connection.row_limit + 1
         self.truncated = False
         self.deadline = time.monotonic() + self.connection.query_timeout
+        self._closed = False
 
     def __getattr__(self, name):
         return getattr(self.raw, name)
@@ -467,7 +468,22 @@ class InspectionCursor:
         return self._run_bounded(lambda: self.raw.execute('USE VC ' + name))
 
     def close(self):
-        return self.raw.close()
+        """Close once and detach from the owning connection.
+
+        Drivers differ in whether closing a connection closes its live cursors;
+        doing it here keeps the inspection path deterministic and prevents a
+        forgotten cursor from keeping a server-side result open.
+        """
+        if self._closed:
+            return
+        self._closed = True
+        raw, self.raw = self.raw, None
+        connection, self.connection = self.connection, None
+        if connection is not None:
+            connection._forget_cursor(self)
+        if raw is not None:
+            with suppress(Exception):
+                raw.close()
 
 
 class _BoundedJDBC:
@@ -509,6 +525,8 @@ class InspectionConnection:
         self.permission_findings = {}
         self.configured = False
         self.aborted = False
+        self._cursors = set()
+        self._closed = False
 
     def __getattr__(self, name):
         return getattr(self.raw, name)
@@ -527,7 +545,14 @@ class InspectionConnection:
             self.permission_findings.setdefault(label, advice)
 
     def cursor(self, *args, **kwargs):
-        return InspectionCursor(self.raw.cursor(*args, **kwargs), self)
+        if self._closed:
+            raise RuntimeError('巡检连接已关闭，不能继续创建游标')
+        cursor = InspectionCursor(self.raw.cursor(*args, **kwargs), self)
+        self._cursors.add(cursor)
+        return cursor
+
+    def _forget_cursor(self, cursor):
+        self._cursors.discard(cursor)
 
     def configure(self, cursor):
         if self.configured:
@@ -596,7 +621,22 @@ class InspectionConnection:
         return self.raw.rollback()
 
     def close(self):
-        return self.raw.close()
+        """Release cursors before the connection, once."""
+        if self._closed:
+            return
+        self._closed = True
+        for cursor in list(self._cursors):
+            cursor.close()
+        raw, self.raw = self.raw, None
+        if raw is not None:
+            with suppress(Exception):
+                raw.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        self.close()
 
 
 def guarded_connection(connection, kind, **limits):
@@ -612,6 +652,16 @@ def close_inspection_sessions(data, connection_attr=None):
     if data is None:
         return
     inspector = getattr(data, 'inspector', data)
+    # Some drivers create an initial cursor before the connection is wrapped
+    # (GBase 8a version probing is one example). Close it explicitly; a raw
+    # connection close is not guaranteed to release the result on every driver.
+    for owner in (data, inspector):
+        cursor = getattr(owner, 'cursor', None)
+        if cursor is not None and callable(getattr(cursor, 'close', None)):
+            try:
+                cursor.close()
+            except Exception:
+                _log.warning('关闭巡检游标失败', exc_info=True)
     for owner in (data, inspector):
         for method in ('disconnect', 'close'):
             if callable(getattr(type(owner), method, None)):

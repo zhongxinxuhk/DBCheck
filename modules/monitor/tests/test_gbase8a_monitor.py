@@ -3,9 +3,12 @@
 
 """GBase 8a 监控大屏接入回归测试（纯映射/分派，不连实库）。"""
 
+import threading
+import time
+
 import modules.monitor.queries as queries
 from modules.monitor import screen_metrics
-from modules.monitor.engine import MonitorEngine
+from modules.monitor.engine import JDBC_BATCH_CACHE_MAX, MonitorEngine
 
 
 def test_gbase8a_monitor_templates_registered():
@@ -49,6 +52,20 @@ def test_gbase8a_uses_mysql_screen_family_with_8a_sql():
                for sql in engine.sqls)
 
 
+def test_jdbc_batch_cache_is_bounded_across_many_instances():
+    engine = MonitorEngine()
+    now = time.monotonic()
+    for index in range(40):
+        engine._jdbc_cache['instance-%d' % index] = {
+            'ts': now, 'res': {}, 'signature': ('gbase8a', None, True, 'v1'),
+            'lock': threading.Lock(),
+        }
+
+    engine._prune_jdbc_cache()
+
+    assert len(engine._jdbc_cache) == JDBC_BATCH_CACHE_MAX
+
+
 def test_gbase8a_connection_uses_native_adapter(monkeypatch):
     captured = {}
 
@@ -77,6 +94,10 @@ def test_gbase8a_connection_uses_native_adapter(monkeypatch):
     # 未建隧道时必须保留直连语义，让适配器继续强制 TLS CA 校验
     assert '_tunnel_ready' not in captured
     assert captured['tls_ca_file'] == '/tmp/gbase-ca.pem'
+    # 监控单实例预算必须同时约束握手、读写，不能回落到 15 秒默认值。
+    assert captured['connect_timeout'] == 5
+    assert captured['read_timeout'] == 5
+    assert captured['write_timeout'] == 5
 
 
 def test_gbase8a_connection_marks_existing_tunnel(monkeypatch):

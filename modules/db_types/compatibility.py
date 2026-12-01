@@ -245,10 +245,12 @@ def connect_gbase8a(data):
     connection=None
     try:
         # 巡检默认 15 秒；GBase 8a 容量类专项查询可显式传入更长预算。
-        read_timeout=int(data.get('read_timeout') or 15)
-        write_timeout=int(data.get('write_timeout') or read_timeout)
+        read_timeout=max(1, int(data.get('read_timeout') or 15))
+        write_timeout=max(1, int(data.get('write_timeout') or read_timeout))
+        # 建连本身也受总预算约束；监控单实例 8 秒时不应再固定等 5 秒握手。
+        connect_timeout=max(1, min(int(data.get('connect_timeout') or 5), read_timeout))
         options=dict(user=data['user'],password=data['password'],
-                     connect_timeout=5,read_timeout=read_timeout,
+                     connect_timeout=connect_timeout,read_timeout=read_timeout,
                      write_timeout=write_timeout,autocommit=False,local_infile=False)
         if data.get('monitor_stream_results'):
             options['cursorclass'] = pymysql.cursors.SSCursor
