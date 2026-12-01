@@ -53,6 +53,39 @@ class ReportFieldsTest(unittest.TestCase):
         self.assertEqual(redact(source, mask_identity=True)['host'], '[MASKED]')
         self.assertEqual(redact(source, mask_identity=True)['details'], ['[IP]:55432'])
 
+    def test_secret_named_query_status_survives_redaction(self):
+        """H29_password_policy 这类查询名不能把 _query_status 脱敏成字符串。"""
+        engine = BaseInspectionEngine('192.0.2.10', 3306, 'fixture-user', 'fixture-secret')
+        engine.db_type = 'mysql'
+        engine._lang = 'zh'
+        engine._t = lambda key, **kwargs: kwargs.get('default', key)
+        engine.context = {
+            'H29_password_policy': [],
+            '_query_status': {
+                'H29_password_policy': {'status': 'collected', 'rows': 0, 'truncated': False},
+            },
+        }
+        query = {'query_key': 'H29_password_policy', 'query_sql': 'SELECT 1',
+                 'query_description_zh': '密码策略'}
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'report.docx'
+            with patch.object(engine, '_load_word_template', return_value=None), \
+                 patch.object(engine, 'get_template_id', return_value=1), \
+                 patch.object(engine, '_check_baselines'), \
+                 patch.object(engine, '_append_chapters'), \
+                 patch('modules.inspection.dal.get_template',
+                       return_value={'id': 1, 'template_name_zh': 'fixture'}), \
+                 patch('modules.inspection.dal.get_chapters_by_template',
+                       return_value=[{'id': 1, 'chapter_number': 1,
+                                      'chapter_title_zh': '安全信息'}]), \
+                 patch('modules.inspection.dal.get_queries_by_chapter',
+                       return_value=[query]):
+                self.assertEqual(engine.generate_report(str(output)), str(output))
+            self.assertTrue(output.exists())
+        state = engine.context['_query_status']['H29_password_policy']
+        self.assertEqual(state['status'], 'collected')
+        self.assertEqual(state['rows'], 0)
+
     def test_document_sanitizer_network_option(self):
         doc = Document()
         doc.add_paragraph('192.0.2.10:55432 password=fixture-secret')

@@ -31,6 +31,7 @@ import sqlite3
 import traceback
 import time
 import re
+from collections.abc import Mapping
 from datetime import datetime
 from modules.core import paths
 from modules.core import local_secrets
@@ -64,6 +65,32 @@ from modules.inspection.chapter_filter import build_chapter_filter_sql
 
 # ── 健康检查评分阈值 ─────────────────────────────
 HEALTH_THRESHOLD = {'excellent': 90, 'good': 75, 'fair': 60, 'poor': 0}
+
+
+def normalize_query_status(raw):
+    """Return ``{query_key: state_dict}`` for report rendering.
+
+    Query names can legitimately contain words such as ``password`` (for
+    example ``H29_password_policy``).  The generic secret-key redactor masks
+    the value of such a key, which would otherwise turn the whole status dict
+    into the string ``'[REDACTED]'`` and make the report's ``dict(state)``
+    call fail.  Status entries are metadata, so keep their structure and let
+    the caller redact only their contents.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    normalized = {}
+    for key, state in raw.items():
+        if isinstance(state, Mapping):
+            normalized[str(key)] = dict(state)
+        elif isinstance(state, str):
+            normalized[str(key)] = {'status': state}
+        elif (isinstance(state, (list, tuple)) and len(state) == 1
+              and isinstance(state[0], Mapping)):
+            normalized[str(key)] = dict(state[0])
+        else:
+            normalized[str(key)] = {}
+    return normalized
 
 # ── 磁盘采集时忽略的外接 ISO / Media 挂载点前缀 ─────────────────────────────────
 IGNORE_MOUNTS = {'/mnt/iso', '/media', '/run/media', '/iso', '/cdrom'}
@@ -1222,7 +1249,8 @@ class BaseInspectionEngine:
 
         # 将截断的真实采样计入覆盖度规则。
         self.context['truncated_check_count'] = sum(
-            bool(state.get('truncated')) for state in self.context.get('_query_status', {}).values()
+            bool(state.get('truncated'))
+            for state in normalize_query_status(self.context.get('_query_status')).values()
         )
         # 容错执行结果存入 context
         self.context['_safe_errors'] = self._safe_errors if hasattr(self, '_safe_errors') else []
@@ -1444,7 +1472,18 @@ class BaseInspectionEngine:
         self.last_report_error = ''
         self._report_warnings = []
         from modules.core.data_security import redact
+        # Query names such as H29_password_policy match the secret-key filter,
+        # so redact(self.context) would replace the whole status entry with a
+        # string.  Keep a structural snapshot and reattach it after redaction;
+        # only the contents of each status entry are sanitized here.
+        raw_query_status = self.context.get('_query_status')
         self.context = redact(self.context, mask_identity=True, preserve_network=True)
+        if raw_query_status is not None:
+            self.context['_query_status'] = {
+                key: redact(state, mask_identity=True, preserve_network=True,
+                            key='_query_status')
+                for key, state in normalize_query_status(raw_query_status).items()
+            }
         # ── 内存监控（防止 Docker OOM）────────────────────
         if psutil:
             try:
@@ -3139,7 +3178,7 @@ class BaseInspectionEngine:
             except Exception as e:
                 rule_index = {}
                 self._warn_report("构建报告规则索引", e)
-            query_status = self.context.get('_query_status') or {}
+            query_status = normalize_query_status(self.context.get('_query_status'))
             doc = Document()
             
             # 这些查询始终以横向表格渲染（不转置为「字段:值」卡片），避免宽表行转列后页数爆炸。
@@ -3543,7 +3582,7 @@ class BaseInspectionEngine:
                             # 数据为空：区分“查询失败”和“当前确实没有记录”。
                             # 前者是采集问题，后者是正常结论，不能都写成“数据缺失”。
                             _err = self._query_errors.get(q_key, '')
-                            state = self.context.get('_query_status', {}).get(q_key, {})
+                            state = query_status.get(q_key, {})
                             if state.get('status') == 'not_applicable':
                                 reason = state.get('reason') or _err or '当前版本或部署条件未满足'
                                 _p = doc.add_paragraph(('不适用：' if is_zh else 'Not applicable: ') + reason)
