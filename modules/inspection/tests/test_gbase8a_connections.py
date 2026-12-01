@@ -73,6 +73,22 @@ def test_gbase8a_connect_clamps_handshake_to_read_budget(tmp_path, monkeypatch):
     assert kwargs['write_timeout'] == 2
 
 
+def test_gbase8a_handshake_bounded_by_connect_timeout(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, 'DATA_DIR', tmp_path)
+    raw = Mock()
+    dial = Mock(return_value=raw)
+    monkeypatch.setattr(pymysql, 'connect', dial)
+
+    connect_gbase8a(dict(host='localhost', port=5258, user='reader', password='fixture',
+                         read_timeout=15, connect_timeout=2))
+
+    kwargs = dial.call_args.kwargs
+    assert kwargs['connect_timeout'] == 2
+    assert kwargs['read_timeout'] == 2
+    assert raw._read_timeout == 15
+    raw._sock.settimeout.assert_called_once_with(15)
+
+
 @pytest.mark.parametrize('failure_stage', [None, 'collect', 'report'])
 def test_inspection_reuses_then_closes_primary_connection(monkeypatch, failure_stage):
     raw = Mock()

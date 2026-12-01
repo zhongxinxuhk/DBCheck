@@ -230,6 +230,21 @@ def plaintext_allowed(value):
     return bool(value)
 
 
+def _restore_pymysql_timeouts(connection, read_timeout, write_timeout):
+    """握手完成后恢复业务查询超时。
+
+    PyMySQL 在 TCP 建连后使用 ``read_timeout`` 读取服务器握手包；仅设置
+    ``connect_timeout`` 无法约束“只 accept 不应答”的故障端口。因此建连阶段
+    先使用较短的握手超时，认证完成后再恢复调用方要求的读写预算。
+    """
+    connection._read_timeout = read_timeout
+    connection._write_timeout = write_timeout
+    connection._current_timeout = read_timeout
+    sock = getattr(connection, '_sock', None)
+    if sock is not None:
+        sock.settimeout(read_timeout)
+
+
 def connect_gbase8a(data):
     from contextlib import suppress
     import inspect
@@ -249,8 +264,11 @@ def connect_gbase8a(data):
         write_timeout=max(1, int(data.get('write_timeout') or read_timeout))
         # 建连本身也受总预算约束；监控单实例 8 秒时不应再固定等 5 秒握手。
         connect_timeout=max(1, min(int(data.get('connect_timeout') or 5), read_timeout))
+        # PyMySQL 的握手读使用 read_timeout；黑孔端口只 accept 不回包时，
+        # 不能让握手一直等业务查询预算。认证完成后再恢复完整 read_timeout。
+        handshake_timeout=max(1, min(connect_timeout, read_timeout))
         options=dict(user=data['user'],password=data['password'],
-                     connect_timeout=connect_timeout,read_timeout=read_timeout,
+                     connect_timeout=connect_timeout,read_timeout=handshake_timeout,
                      write_timeout=write_timeout,autocommit=False,local_infile=False)
         if data.get('monitor_stream_results'):
             options['cursorclass'] = pymysql.cursors.SSCursor
@@ -276,6 +294,7 @@ def connect_gbase8a(data):
             if not getattr(connection,'_ssl_required',False):
                 raise ValueError('当前驱动无法强制TLS，已在认证前阻断')
             connection.connect()
+        _restore_pymysql_timeouts(connection, read_timeout, write_timeout)
         # The legacy database field carries the optional virtual cluster for GBase 8a.
         vc = str(data.get('virtual_cluster') or data.get('database') or '').strip()
         if vc:
