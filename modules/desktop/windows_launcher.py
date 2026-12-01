@@ -43,6 +43,69 @@ def portable_home(directory):
     return None
 
 
+def _version_from_manifest(path):
+    try:
+        value = json.loads(path.read_text(encoding="utf-8-sig")).get("version")
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ""
+    return str(value or "").strip()
+
+
+def application_version(directory):
+    """Return the version of the running desktop application.
+
+    The release pipeline stamps ``modules/config/version.py`` and
+    ``modules/config/version.json`` together.  Prefer the imported module so a
+    source checkout shows the code version, then fall back to the packaged
+    manifests for installations where the module is unavailable.
+    """
+    try:
+        from modules.config.version import __version__
+
+        value = str(__version__ or "").strip()
+        if value:
+            return value
+    except Exception:
+        pass
+
+    directory = Path(directory)
+    roots = []
+    shared = portable_home(directory)
+    if shared is not None:
+        roots.append(shared)
+    if directory not in roots:
+        roots.append(directory)
+
+    for root in roots:
+        for relative in (
+            "version.json",
+            "_internal/modules/config/version.json",
+            "modules/config/version.json",
+        ):
+            value = _version_from_manifest(root / relative)
+            if value:
+                return value
+        value = _version_from_manifest(root / "dbpulse-portable.json")
+        if value:
+            return value
+
+    for root in roots:
+        for relative in (
+            "_internal/modules/config/version.py",
+            "modules/config/version.py",
+        ):
+            path = root / relative
+            try:
+                for line in path.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("__version__"):
+                        value = line.split("=", 1)[1].strip().strip("'\"")
+                        if value:
+                            return value
+            except (OSError, IndexError):
+                continue
+    return "未知"
+
+
 def find_bundled_java(directory, shared=None):
     """Find the JRE shipped with portable and native Windows packages."""
     from modules.core.portable import platform_key
@@ -764,6 +827,7 @@ def desktop_layout(root, directory, status, detail):
     px = ui_px(root)
     root.configure(background=WINDOW_BG)
     root.option_add("*tearOff", False)
+    version = application_version(directory)
 
     width = min(px(960), max(px(880), root.winfo_screenwidth() - px(140)))
     height = min(px(820), max(px(660), root.winfo_screenheight() - px(160)))
@@ -814,6 +878,8 @@ def desktop_layout(root, directory, status, detail):
              font=(UI_FONT, 14, "bold")).pack(anchor="w")
     tk.Label(names, text="数据库智能巡检系统 · 本地服务控制台", bg=SURFACE,
              fg=MUTED, font=(UI_FONT, 9)).pack(anchor="w", pady=(px(1), px(0)))
+    tk.Label(names, text=f"软件版本 {version}", bg=SURFACE, fg=FAINT,
+             font=(UI_FONT, 9)).pack(anchor="w", pady=(px(2), px(0)))
 
     right = tk.Frame(head, bg=SURFACE)
     right.pack(side="right")

@@ -19,6 +19,7 @@ from modules.desktop.log_output import LogOutput
 from modules.desktop.offline_update import OfflineUpdateError, stop_backend_process_tree
 from modules.desktop.windows_launcher import (
     BackendProcess,
+    application_version,
     clipboard_activation_code,
     device_serial_number,
     normalize_activation_code,
@@ -52,6 +53,34 @@ def rewrite_archive(path, change):
     with zipfile.ZipFile(path, "w") as destination:
         for name, value in content.items():
             destination.writestr(name, value)
+
+
+def test_desktop_window_version_matches_application_module():
+    from modules.config.version import __version__
+
+    assert application_version(Path(".")) == __version__
+
+
+def test_desktop_window_version_reads_packaged_manifest(monkeypatch, tmp_path):
+    from modules.config import version as version_module
+
+    monkeypatch.setattr(version_module, "__version__", "")
+    (tmp_path / "version.json").write_text(
+        '{"version": "v1.0.25"}', encoding="utf-8"
+    )
+    assert application_version(tmp_path) == "v1.0.25"
+
+
+def test_desktop_window_version_reads_packaged_version_module(monkeypatch, tmp_path):
+    from modules.config import version as version_module
+
+    monkeypatch.setattr(version_module, "__version__", "")
+    module = tmp_path / "modules/config"
+    module.mkdir(parents=True)
+    (module / "version.py").write_text(
+        "__version__ = 'v1.0.26'\n", encoding="utf-8"
+    )
+    assert application_version(tmp_path) == "v1.0.26"
 
 
 def test_desktop_serial_uses_the_web_license_identity(monkeypatch):
