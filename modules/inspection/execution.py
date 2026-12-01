@@ -37,6 +37,25 @@ from modules.db_types.connection_tests import (
 BASE_DIR = os.path.dirname(sys.executable) if getattr(sys, 'frozen', False) else str(paths.PROJECT_ROOT)
 
 
+def _redact_report_context(context):
+    """Redact report input while preserving status-map structure.
+
+    Secret-looking query names (for example ``H29_password_policy``) must not
+    turn ``_query_status``/``_metric_status`` entries into strings before the
+    database-specific report builders consume them.
+    """
+    from modules.core.data_security import redact, redact_status_map
+
+    snapshots = {name: copy.deepcopy(context.get(name))
+                 for name in ('_query_status', '_metric_status')}
+    clean = redact(context, mask_identity=True, preserve_network=True)
+    for name, snapshot in snapshots.items():
+        if snapshot is not None:
+            clean[name] = redact_status_map(
+                snapshot, mask_identity=True, preserve_network=True)
+    return clean
+
+
 def _ts():
     return datetime.datetime.now().strftime('%H:%M:%S')
 
@@ -771,7 +790,7 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
         except Exception as _special_err:
             print('[WARN] 专项台账实测快照提取失败: %s' % _special_err)
         _owner_details_snapshot = copy.deepcopy(context.get('_owner_details') or {})
-        context = redact(context, mask_identity=True, preserve_network=True)
+        context = _redact_report_context(context)
         context['_owner_details'] = redact(_owner_details_snapshot, preserve_network=True)
         if hasattr(data, 'context'):
             data.context = context

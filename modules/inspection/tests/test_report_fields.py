@@ -53,6 +53,24 @@ class ReportFieldsTest(unittest.TestCase):
         self.assertEqual(redact(source, mask_identity=True)['host'], '[MASKED]')
         self.assertEqual(redact(source, mask_identity=True)['details'], ['[IP]:55432'])
 
+    def test_report_context_redaction_keeps_status_structure(self):
+        from modules.inspection.execution import _redact_report_context
+
+        clean = _redact_report_context({
+            'H29_password_policy': [{'VALUE': 'fixture'}],
+            '_query_status': {
+                'H29_password_policy': {'status': 'collected', 'rows': 1, 'truncated': True},
+            },
+            '_metric_status': {
+                'password_expiry': {'status': 'collected', 'rows': 1},
+            },
+        })
+        self.assertEqual(clean['H29_password_policy'], '[REDACTED]')
+        self.assertEqual(clean['_query_status']['H29_password_policy'],
+                         {'status': 'collected', 'rows': 1, 'truncated': True})
+        self.assertEqual(clean['_metric_status']['password_expiry'],
+                         {'status': 'collected', 'rows': 1})
+
     def test_secret_named_query_status_survives_redaction(self):
         """H29_password_policy 这类查询名不能把 _query_status 脱敏成字符串。"""
         engine = BaseInspectionEngine('192.0.2.10', 3306, 'fixture-user', 'fixture-secret')
@@ -277,6 +295,71 @@ class ReportFieldsTest(unittest.TestCase):
                     self.assertEqual(headers, report_field_labels(db_type, '', list(row)))
                     self.assertTrue(all(re.search(r'[\u4e00-\u9fff]', h) for h in headers))
                     self.assertEqual([c.text for c in doc.tables[-1].rows[1].cells], list(map(str, row.values())))
+
+    def test_secret_named_query_status_for_all_database_types(self):
+        """每个库型模板中的敏感查询名都不得破坏报告生成。"""
+        import sqlite3
+        from modules.core.data_security import _SECRET
+        from modules.core.paths import PROJECT_ROOT
+
+        db_path = Path(str(PROJECT_ROOT)) / 'data' / 'inspection.db'
+        if not db_path.exists():
+            self.skipTest('inspection.db 不存在')
+        rows = sqlite3.connect(str(db_path)).execute(
+            "SELECT DISTINCT t.db_type, q.query_key FROM inspection_template t "
+            "JOIN inspection_chapter c ON c.template_id=t.id "
+            "JOIN inspection_query q ON q.chapter_id=c.id "
+            "ORDER BY t.db_type, q.query_key").fetchall()
+        cases = [(db_type, query_key) for db_type, query_key in rows
+                 if _SECRET.search(str(query_key))]
+        if not cases:
+            self.skipTest('模板中没有敏感查询名')
+        for db_type, query_key in cases:
+            with self.subTest(db_type=db_type, query_key=query_key), \
+                 tempfile.TemporaryDirectory() as temp:
+                engine = BaseInspectionEngine('192.0.2.10', 3306, 'fixture-user', 'fixture-secret')
+                engine.db_type = db_type
+                engine._lang = 'zh'
+                engine._t = lambda key, **kwargs: kwargs.get('default', key)
+                engine.context = {
+                    query_key: [],
+                    '_query_status': {
+                        query_key: {'status': 'collected', 'rows': 0, 'truncated': False},
+                    },
+                    '_metric_status': {
+                        query_key: {'status': 'collected', 'rows': 0},
+                    },
+                }
+                output = Path(temp) / 'report.docx'
+                query = {'query_key': query_key, 'query_sql': 'SELECT 1',
+                         'query_description_zh': '测试查询'}
+                with patch.object(engine, '_load_word_template', return_value=None), \
+                     patch.object(engine, 'get_template_id', return_value=1), \
+                     patch.object(engine, '_check_baselines'), \
+                     patch.object(engine, '_append_chapters'), \
+                     patch('modules.inspection.dal.get_template',
+                           return_value={'id': 1, 'template_name_zh': 'fixture'}), \
+                     patch('modules.inspection.dal.get_chapters_by_template',
+                           return_value=[{'id': 1, 'chapter_number': 1,
+                                          'chapter_title_zh': '测试章节'}]), \
+                     patch('modules.inspection.dal.get_queries_by_chapter',
+                           return_value=[query]):
+                    self.assertEqual(engine.generate_report(str(output)), str(output))
+                self.assertTrue(output.exists())
+                self.assertIsInstance(engine.context['_query_status'][query_key], dict)
+                self.assertEqual(engine.context['_query_status'][query_key]['status'], 'collected')
+                self.assertIsInstance(engine.context['_metric_status'][query_key], dict)
+                self.assertEqual(engine.context['_metric_status'][query_key]['status'], 'collected')
+
+    def test_oracle_full_report_normalizes_redacted_status_metadata(self):
+        from modules.entrypoints import main_oracle_full as oracle
+
+        doc = oracle.build_word_report(
+            {}, {}, {}, 'fixture-version',
+            inspection_context={
+                '_query_status': {'H29_password_policy': '[REDACTED]'},
+            })
+        self.assertIsNotNone(doc)
 
     def test_oracle_full_word_html_and_legacy_tables(self):
         from modules.entrypoints import main_oracle_full as oracle

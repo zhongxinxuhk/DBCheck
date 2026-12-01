@@ -21,6 +21,7 @@ import os
 from modules.core import paths
 from modules.core import local_secrets
 from modules.core import entry
+from modules.core.data_security import normalize_status_map
 
 entry.ensure_bootstrapped('oracle')
 
@@ -2369,7 +2370,7 @@ def build_word_report(db_info, os_data, check_results, db_version, ai_advice='',
     from modules.service_management.report import sanitize_document
 
     reading_context = dict(inspection_context or {})
-    query_status = dict(reading_context.get('_query_status') or {})
+    query_status = normalize_status_map(reading_context.get('_query_status'))
     reading_context['_query_status'] = query_status
     if check_results.get('_collection_warnings'):
         reading_context['collection_status'] = 'incomplete'

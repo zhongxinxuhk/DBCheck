@@ -181,6 +181,39 @@ def redact(value, *, mask_identity=False, preserve_network=False, key=''):
     return value
 
 
+def normalize_status_map(raw):
+    """Return a safe ``{key: status_dict}`` mapping for report metadata.
+
+    Query names can contain words such as ``password`` (for example
+    ``H29_password_policy``).  A generic key-based redactor would otherwise
+    replace the whole status value with ``'[REDACTED]'`` and break report code
+    that expects a dictionary.
+    """
+    if not isinstance(raw, Mapping):
+        return {}
+    normalized = {}
+    for key, state in raw.items():
+        if isinstance(state, Mapping):
+            normalized[str(key)] = dict(state)
+        elif isinstance(state, str):
+            normalized[str(key)] = {'status': state}
+        elif (isinstance(state, (list, tuple)) and len(state) == 1
+              and isinstance(state[0], Mapping)):
+            normalized[str(key)] = dict(state[0])
+        else:
+            normalized[str(key)] = {}
+    return normalized
+
+
+def redact_status_map(raw, *, mask_identity=False, preserve_network=False):
+    """Redact status metadata without flattening secret-named entry keys."""
+    return {
+        key: redact(state, mask_identity=mask_identity,
+                   preserve_network=preserve_network, key='_status')
+        for key, state in normalize_status_map(raw).items()
+    }
+
+
 # ── 运行时放行清单 ────────────────────────────────────────────────────────
 # 由「自动允许在线 AI」（dbc_config.json → ai.auto_allow_egress）在进程内登记。
 # 与 DBPULSE_ALLOWED_EGRESS_HOSTS 的区别：那个是运维在部署层写的静态清单，
