@@ -98,8 +98,11 @@ class GBase8aInspector(BaseInspectionEngine):
             return False,str(redact(str(error).replace(self.password,'[REDACTED]') if self.password else str(error)))
 
     def close(self):
+        cursor, self.cursor = self.cursor, None
         conn, self.conn = self.conn, None
-        self.cursor = None
+        if cursor is not None:
+            with suppress(Exception):
+                cursor.close()
         if conn is not None:
             with suppress(Exception):
                 conn.close()

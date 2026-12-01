@@ -58,6 +58,21 @@ def test_regular_authentication_error_does_not_start_cooldown(tmp_path, monkeypa
     assert not cooldown_file(options).exists()
 
 
+def test_gbase8a_connect_clamps_handshake_to_read_budget(tmp_path, monkeypatch):
+    monkeypatch.setattr(paths, 'DATA_DIR', tmp_path)
+    raw = Mock()
+    dial = Mock(return_value=raw)
+    monkeypatch.setattr(pymysql, 'connect', dial)
+
+    connect_gbase8a(dict(host='localhost', port=5258, user='reader', password='fixture',
+                         read_timeout=2, connect_timeout=30))
+
+    kwargs = dial.call_args.kwargs
+    assert kwargs['connect_timeout'] == 2
+    assert kwargs['read_timeout'] == 2
+    assert kwargs['write_timeout'] == 2
+
+
 @pytest.mark.parametrize('failure_stage', [None, 'collect', 'report'])
 def test_inspection_reuses_then_closes_primary_connection(monkeypatch, failure_stage):
     raw = Mock()
@@ -95,5 +110,6 @@ def test_inspection_reuses_then_closes_primary_connection(monkeypatch, failure_s
             assert wrapper.generate_report('report.docx') == 'report.docx'
     assert wrapper.conn_db2 is None
     wrapper.close()
+    raw.cursor.return_value.close.assert_called_once()
     raw.close.assert_called_once()
     dial.assert_called_once()

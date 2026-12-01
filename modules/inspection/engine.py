@@ -1698,7 +1698,7 @@ class BaseInspectionEngine:
             data = []
             # 取数走兼容层：JDBC 包装游标（JdbcCursorWrapper）历史上缺
             # fetchmany，直接调用会抛 AttributeError 并被误记为「章节查询失败」。
-            rows = fetch_rows(cursor, 1001)
+            rows = fetch_rows(cursor, 1001, strict=True)
             for row in rows[:1000]:
                 data.append(dict(zip(columns, row)))
             truncated = len(rows) > 1000 or getattr(cursor, 'truncated', False) is True

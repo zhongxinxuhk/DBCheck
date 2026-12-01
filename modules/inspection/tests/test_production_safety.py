@@ -64,6 +64,40 @@ class ProductionSafetyTests(unittest.TestCase):
         self.assertEqual(guarded.fetchall(), [])
         cursor.fetchmany.assert_called_once_with(1001)
 
+    def test_connection_close_releases_open_cursors_once(self):
+        raw = Mock()
+        raw.cursor.return_value.stmt = None
+        connection = sql_safety.InspectionConnection(raw, 'oracle')
+        cursor = connection.cursor()
+        self.assertIs(connection._cursors.__iter__().__next__(), cursor)
+        connection.close()
+        raw.cursor.return_value.close.assert_called_once()
+        raw.close.assert_called_once()
+        connection.close()
+        raw.close.assert_called_once()
+        with self.assertRaises(RuntimeError):
+            connection.cursor()
+
+    def test_cursor_close_is_idempotent(self):
+        raw = Mock()
+        raw.cursor.return_value.stmt = None
+        connection = sql_safety.InspectionConnection(raw, 'oracle')
+        cursor = connection.cursor()
+        cursor.close()
+        cursor.close()
+        raw.cursor.return_value.close.assert_called_once()
+        self.assertEqual(list(connection._cursors), [])
+
+    def test_bounded_fetch_never_falls_back_to_unbounded_fetchall(self):
+        from modules.core.dbapi_compat import fetch_rows
+
+        class OnlyFetchAll:
+            def fetchall(self):
+                return [(index,) for index in range(10)]
+
+        with self.assertRaises(ValueError):
+            fetch_rows(OnlyFetchAll(), 1001, strict=True)
+
     def test_collection_deadline_aborts_later_queries(self):
         raw = Mock()
         raw.cursor.return_value.stmt = None
