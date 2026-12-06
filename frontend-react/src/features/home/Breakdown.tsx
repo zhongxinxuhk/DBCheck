@@ -58,6 +58,7 @@ function Distribution({ title, counts, labels, loading, retry }: {
               tooltip={{ items: [{ channel: 'y', name: '数量' }] }}
               colorField="database"
               scale={{ color: { domain: data.map(({ database }) => database), range: data.map(({ color }) => color) } }}
+              style={{ radius: 4 }}
               legend={false}
             />
           </div>
@@ -93,7 +94,7 @@ export default function Breakdown({ types, inspections, loading, retryOverview }
   return (
     <Row gutter={[16, 16]}>
       <Col xs={24} lg={12} className="workbench-chart">
-        <Distribution title="数据源类型分布" counts={sources?.counts} labels={labels}
+        <Distribution title="实例类型分布" counts={sources?.counts} labels={labels}
           loading={!sources} retry={retry} />
       </Col>
       <Col xs={24} lg={12} className="workbench-chart">

@@ -142,19 +142,54 @@ body {
   min-width: 0;
 }
 
-.home-metric,
-.home-entry {
+.workbench-home .ant-pro-card {
+  border: 1px solid #e5e8f1;
+  box-shadow: 0 2px 6px #252c5410;
+}
+
+.home-metric {
   height: 100%;
 }
 
-.home-entry-icon {
-  display: inline-grid;
-  width: 2.25rem;
-  height: 2.25rem;
-  place-items: center;
-  border-radius: 0.625rem;
-  background: #eaf3ff;
-  color: #1455a4;
+.home-metric:has(.ant-statistic) {
+  background: linear-gradient(145deg, #f4f6fc 0%, #fff 76%);
+}
+
+.workbench-live-toolbar,
+.workbench-live-feedback {
+  margin-bottom: 16px;
+}
+
+.workbench-live-picker {
+  flex: 0 1 320px;
+  min-width: 0;
+}
+
+.workbench-live-chart {
+  position: relative;
+  height: 228px;
+}
+
+.workbench-live-chart .workbench-chart-skeleton {
+  min-height: 0;
+}
+
+.workbench-live-panel {
+  min-width: 0;
+  height: 100%;
+  padding: 14px 14px 8px;
+  border: 1px solid #eaedf5;
+  border-radius: 10px;
+  background: #fcfcff;
+}
+
+.workbench-service-list {
+  margin-top: 12px;
+}
+
+.workbench-service-list > div {
+  padding-block: 8px;
+  border-top: 1px solid #eaedf5;
 }
 
 .workbench-chart-surface {

@@ -17,7 +17,7 @@ export function ChartLoadingOverlay({ children }: { children: ReactNode }) {
   );
 }
 
-export function ActivityPanels({ count, score }: { count: ReactNode; score: ReactNode }) {
+export function ActivityPanels({ count, score, scoreSummary }: { count: ReactNode; score: ReactNode; scoreSummary?: ReactNode }) {
   return (
     <Row gutter={[24, 20]}>
       <Col xs={24} lg={12} className="workbench-chart">
@@ -25,7 +25,10 @@ export function ActivityPanels({ count, score }: { count: ReactNode; score: Reac
         <div className="workbench-chart-surface">{count}</div>
       </Col>
       <Col xs={24} lg={12} className="workbench-chart">
-        <Typography.Text strong>巡检健康评分</Typography.Text>
+        <Flex align="center" gap={8} wrap>
+          <Typography.Text strong>巡检健康评分</Typography.Text>
+          {scoreSummary}
+        </Flex>
         <div className="workbench-chart-surface">{score}</div>
       </Col>
     </Row>
@@ -52,7 +55,7 @@ export function ActivityFallback({ canViewTrends }: { canViewTrends: boolean }) 
 export function BreakdownFallback() {
   return (
     <Row gutter={[16, 16]}>
-      {['数据源类型分布', '巡检次数分布'].map((title) => (
+      {['实例类型分布', '巡检次数分布'].map((title) => (
         <Col key={title} xs={24} lg={12} className="workbench-chart">
           <ProCard title={title} aria-busy="true">
             <div className="workbench-breakdown"><ChartSkeleton /></div>
@@ -60,5 +63,24 @@ export function BreakdownFallback() {
         </Col>
       ))}
     </Row>
+  );
+}
+
+export const liveChartTitles = ['吞吐', '连接数', '响应延迟', '宿主资源'] as const;
+
+export function LiveMetricsFallback() {
+  return (
+    <ProCard title="实时监控" aria-busy="true">
+      <Row gutter={[16, 16]}>
+        {liveChartTitles.map((title) => (
+          <Col xs={24} lg={12} key={title}>
+            <section className="workbench-live-panel">
+              <Typography.Text strong>{title}</Typography.Text>
+              <div className="workbench-live-chart"><ChartSkeleton /></div>
+            </section>
+          </Col>
+        ))}
+      </Row>
+    </ProCard>
   );
 }

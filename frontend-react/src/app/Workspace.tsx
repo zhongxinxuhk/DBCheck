@@ -120,7 +120,7 @@ export default function Workspace() {
     >
       <Suspense fallback={<div className="page-loading"><Spin size="large" /></div>}>
         <Routes>
-          <Route index element={<Home routes={routes.slice(1)} canViewTrends={permissions.has('trend')} />} />
+          <Route index element={<Home permissions={permissions} />} />
           <Route path={workspaceRoutes.inventory} element={<Inventory />} />
           <Route path={workspaceRoutes.trends} element={permissions.has('trend')
             ? <Trend /> : <Result status="403" title="没有访问权限" />} />
