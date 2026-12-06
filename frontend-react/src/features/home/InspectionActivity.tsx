@@ -4,7 +4,7 @@
 import Column from '@ant-design/plots/es/components/column';
 import Line from '@ant-design/plots/es/components/line';
 import { ProCard } from '@ant-design/pro-components/card';
-import { Alert, Button, Empty, Flex, Segmented } from 'antd';
+import { Alert, Button, Empty, Flex, Segmented, Tag } from 'antd';
 import { memo, useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 
@@ -60,12 +60,20 @@ const ActivityCharts = memo(function ActivityCharts({ calendar, days }: { calend
       description="所选时段暂无巡检记录" /></div>;
   }
 
+  const scored = data.filter(({ avg_score, count }) => Number.isFinite(avg_score) && count > 0);
+  const minimums = data.flatMap(({ min_score }) => typeof min_score === 'number' && Number.isFinite(min_score) ? [min_score] : []);
+  const total = scored.reduce((sum, { count }) => sum + count, 0);
+  const average = total ? scored.reduce((sum, { count, avg_score }) => sum + count * (avg_score ?? 0), 0) / total : null;
   return <ActivityPanels
+    scoreSummary={<>
+      {average !== null && <Tag color={chartColors.blue}>平均 {average.toFixed(1)}</Tag>}
+      {minimums.length > 0 && <Tag color={chartColors.orange}>最低 {Math.min(...minimums).toFixed(1)}</Tag>}
+    </>}
     count={
       <Column height={240} autoFit animate={false} data={data} xField="date" yField="count"
         axis={{ x: dateAxis, y: { title: false, tickFilter: (tick: number) => Number.isInteger(tick) } }}
         tooltip={{ items: [{ channel: 'y', name: '巡检次数' }] }}
-        style={{ fill: chartColors.teal }} />
+        style={{ fill: chartColors.cyan, radiusTopLeft: 3, radiusTopRight: 3 }} />
     }
     score={scores.some(({ score }) => score !== null) ? (
       <Line height={240} autoFit animate={false} data={scores} xField="date" yField="score" colorField="kind"

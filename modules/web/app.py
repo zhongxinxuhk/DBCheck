@@ -659,7 +659,7 @@ if os.environ.get('DBPULSE_INSPECTION_WORKER') != '1':
 _monitor_started = False
 if os.environ.get('DBPULSE_INSPECTION_WORKER') != '1':
     try:
-        from modules.pro.metrics_collector import MetricsCollector, get_collector, set_collector
+        from modules.pro.metrics_collector import MetricsCollector, set_collector
         _collector = MetricsCollector(socketio=socketio)
         set_collector(_collector)
         from apscheduler.schedulers.background import BackgroundScheduler
@@ -696,13 +696,18 @@ if os.environ.get('DBPULSE_INSPECTION_WORKER') != '1':
 
 @app.route('/api/pro/metrics/summary')
 def api_pro_metrics_summary():
-    """所有实例的最新指标快照概览（供前端实时监控区初始化）。"""
+    """当前用户可见实例的最新指标快照概览。"""
+    from modules.access import filter_visible
     from modules.pro import get_instance_manager
+    from modules.pro.metrics_collector import get_collector
+
     c = get_collector()
     im = get_instance_manager()
     out = []
     try:
-        for inst in im.get_all_instances(mask_password=True):
+        instances = filter_visible(
+            g.security_principal, im.get_all_instances(mask_password=True), 'instance')
+        for inst in instances:
             iid = inst.get('id') or inst.get('instance_id')
             latest = c.store.get_latest(iid) if c else {}
             skip = ('instance_id', 'name', 'db_type', 'ts', 'available',
@@ -725,9 +730,15 @@ def api_pro_metrics_summary():
 
 @app.route('/api/pro/metrics/<instance_id>')
 def api_pro_metrics_detail(instance_id):
-    """单个实例的近期快照序列（供图表回填历史）。"""
+    """单个可见实例的近期快照序列（供图表回填历史）。"""
+    from modules.access import assert_visible
+    from modules.pro.metrics_collector import get_collector
+
+    allowed, error = assert_visible(g.security_principal, 'instance', instance_id)
+    if not allowed:
+        return jsonify({'ok': False, 'series': [], **error}), 403
     c = get_collector()
-    limit = request.args.get('limit', 120, type=int)
+    limit = max(1, min(240, request.args.get('limit', 120, type=int)))
     if not c:
         return jsonify({'ok': False, 'msg': 'collector not started', 'series': []})
     try:

@@ -1,15 +1,16 @@
 // Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-import { ArrowRightOutlined } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components/card';
-import { Alert, Button, Col, Flex, Row, Statistic } from 'antd';
-import { lazy, Suspense, useEffect, useState, type ReactNode } from 'react';
-import { Link } from 'react-router-dom';
+import { Alert, Button, Col, ConfigProvider, Flex, Row, Statistic } from 'antd';
+import { lazy, Suspense, useEffect, useState } from 'react';
 
 import { requestJson } from '../../api/client';
-import { ActivityFallback, BreakdownFallback } from './Loading';
+import { chartColors } from '../chartColors';
+import { ActivityFallback, BreakdownFallback, LiveMetricsFallback } from './Loading';
+import ServiceOverview from './ServiceOverview';
 
+const LiveMetrics = lazy(() => import('./LiveMetrics'));
 const Breakdown = lazy(() => import('./Breakdown'));
 const InspectionActivity = lazy(() => import('./InspectionActivity'));
 
@@ -20,12 +21,6 @@ interface Counts {
   rule_engine_total: number;
   scheduled_jobs: number;
   inspection_by_db?: Record<string, number>;
-}
-
-interface WorkspaceItem {
-  path: string;
-  name: string;
-  icon: ReactNode;
 }
 
 function useOverview() {
@@ -65,42 +60,40 @@ function useOverview() {
   return { counts, types, metrics, loading, retry };
 }
 
-export default function Home({ routes, canViewTrends }: { routes: WorkspaceItem[]; canViewTrends: boolean }) {
+export default function Home({ permissions }: { permissions: ReadonlySet<string> }) {
+  const canViewTrends = permissions.has('trend');
   const { counts, types, metrics, loading, retry } = useOverview();
   return (
-    <Flex vertical gap={20} className="workbench-home">
-      <Row gutter={[16, 16]}>
-        {metrics.map(({ title, value }) => (
-          <Col key={title} xs={12} md={8} xl={4}>
-            <ProCard className="home-metric">
-              <Statistic title={title} value={value ?? '—'} loading={loading && value === undefined}
-                aria-busy={loading && value === undefined}
-                classNames={{ content: 'workbench-reveal' }} />
-            </ProCard>
-          </Col>
-        ))}
-      </Row>
-      {!loading && metrics.some(({ value }) => value === undefined) && (
-        <Alert type="info" showIcon title="部分概览数据暂不可用" action={
-          <Button size="small" onClick={retry}>重试</Button>
-        } />
-      )}
-      <Suspense fallback={<ActivityFallback canViewTrends={canViewTrends} />}>
-        <InspectionActivity canViewTrends={canViewTrends} />
-      </Suspense>
-      <Suspense fallback={<BreakdownFallback />}>
-        <Breakdown types={types ?? []} inspections={counts?.inspection_by_db}
-          loading={loading} retryOverview={retry} />
-      </Suspense>
-      <Row gutter={[16, 16]}>
-        {routes.map(({ path, name, icon }) => (
-          <Col key={path} xs={24} md={12} xl={8}>
-            <ProCard className="home-entry" title={
-              <Flex align="center" gap="small"><span className="home-entry-icon">{icon}</span>{name}</Flex>
-            } extra={<Link to={path} aria-label={`打开${name}`}><ArrowRightOutlined /></Link>} />
-          </Col>
-        ))}
-      </Row>
-    </Flex>
+    <ConfigProvider theme={{ token: { colorPrimary: chartColors.blue } }}>
+      <Flex vertical gap={20} className="workbench-home">
+        <Row gutter={[16, 16]}>
+          {metrics.map(({ title, value }) => (
+            <Col key={title} xs={12} md={8} xl={4}>
+              <ProCard className="home-metric">
+                <Statistic title={title} value={value ?? '—'} loading={loading && value === undefined}
+                  aria-busy={loading && value === undefined}
+                  classNames={{ content: 'workbench-reveal' }} />
+              </ProCard>
+            </Col>
+          ))}
+        </Row>
+        {!loading && metrics.some(({ value }) => value === undefined) && (
+          <Alert type="info" showIcon title="部分概览数据暂不可用" action={
+            <Button size="small" onClick={retry}>重试</Button>
+          } />
+        )}
+        <Suspense fallback={<LiveMetricsFallback />}>
+          <LiveMetrics />
+        </Suspense>
+        <Suspense fallback={<ActivityFallback canViewTrends={canViewTrends} />}>
+          <InspectionActivity canViewTrends={canViewTrends} />
+        </Suspense>
+        <Suspense fallback={<BreakdownFallback />}>
+          <Breakdown types={types ?? []} inspections={counts?.inspection_by_db}
+            loading={loading} retryOverview={retry} />
+        </Suspense>
+        <ServiceOverview scheduler={permissions.has('scheduler')} knowledge={permissions.has('rag')} />
+      </Flex>
+    </ConfigProvider>
   );
 }
