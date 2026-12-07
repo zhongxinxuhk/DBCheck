@@ -1,7 +1,7 @@
 // Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-import { AppstoreOutlined, BookOutlined, ClockCircleOutlined, CommentOutlined, DatabaseOutlined, LineChartOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, BookOutlined, ClockCircleOutlined, CommentOutlined, DatabaseOutlined, FileTextOutlined, LineChartOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
 import { PageContainer, ProLayout } from '@ant-design/pro-components/layout';
 import { App, Button, Result, Spin } from 'antd';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -15,6 +15,7 @@ import { legacyWorkspaceUrl, workspaceRoutes } from './routes';
 
 const Home = lazy(() => import('../features/home/Home'));
 const Inventory = lazy(() => import('../features/inventory/Inventory'));
+const ReportCenter = lazy(() => import('../features/report-center/ReportCenter'));
 const Scheduler = lazy(() => import('../features/scheduler/Scheduler'));
 const Library = lazy(() => import('../features/library/Library'));
 const Trend = lazy(() => import('../features/trend/Trend'));
@@ -24,6 +25,7 @@ const navigation = {
   routes: [
     { path: workspaceRoutes.home, name: '工作台', icon: <AppstoreOutlined /> },
     { path: workspaceRoutes.inventory, name: '运维台账', icon: <DatabaseOutlined /> },
+    { path: workspaceRoutes.reportCenter, name: '报告中心', permission: 'report-center', icon: <FileTextOutlined /> },
     { path: workspaceRoutes.scheduler, name: '定时巡检', permission: 'scheduler', icon: <ClockCircleOutlined /> },
     { path: workspaceRoutes.trends, name: '巡检趋势', permission: 'trend', icon: <LineChartOutlined /> },
     { path: workspaceRoutes.library, name: '知识库', permission: 'rag', icon: <BookOutlined /> },
@@ -132,8 +134,10 @@ export default function Workspace() {
         <Routes>
           <Route index element={<Home permissions={permissions} />} />
           <Route path={workspaceRoutes.inventory} element={<Inventory />} />
+          <Route path={workspaceRoutes.reportCenter} element={permissions.has('report-center')
+            ? <ReportCenter csrfToken={session.csrf_token} canWrite={canWrite} /> : <Result status="403" title="没有访问权限" />} />
           <Route path={workspaceRoutes.scheduler} element={permissions.has('scheduler')
-            ? <Scheduler csrfToken={session.csrf_token} canWrite={canWrite} admin={admin}
+            ? <Scheduler csrfToken={session.csrf_token} canWrite={canWrite} admin={admin} canViewReports={permissions.has('report-center')}
                 inspector={session.user.nickname || session.user.username} />
             : <Result status="403" title="没有访问权限" />} />
           <Route path={workspaceRoutes.library} element={permissions.has('rag')

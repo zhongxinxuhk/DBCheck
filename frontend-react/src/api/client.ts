@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 export class ApiError extends Error {
-  constructor(readonly status: number, message: string) {
+  constructor(readonly status: number, message: string, readonly detail?: string) {
     super(message);
   }
 }
@@ -12,7 +12,9 @@ export async function requestJson<T>(path: string, options: RequestInit = {}): P
   headers.set('Accept', 'application/json');
   const response = await fetch(path, { ...options, credentials: 'same-origin', headers });
   if (!response.ok) {
-    throw new ApiError(response.status, '请求失败，请稍后重试。');
+    const detail = response.headers.get('content-type')?.includes('application/json')
+      ? await response.json().catch(() => undefined) : undefined;
+    throw new ApiError(response.status, '请求失败，请稍后重试。', typeof detail?.error === 'string' ? detail.error : undefined);
   }
   if (!response.headers.get('content-type')?.includes('application/json')) {
     throw new ApiError(500, '服务返回了无法识别的数据。');

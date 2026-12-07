@@ -7,9 +7,9 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { ApiError } from '../api/client';
 
 export function RequestError({ error, retry }: { error: Error; retry: () => void }) {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   if (error instanceof ApiError && error.status === 401) {
-    return <Navigate replace to={{ pathname: '/login', search: new URLSearchParams({ next: pathname }).toString() }} />;
+    return <Navigate replace to={{ pathname: '/login', search: new URLSearchParams({ next: pathname, ...(search ? { nextSearch: search } : {}) }).toString() }} />;
   }
   if (error instanceof ApiError && error.status === 403) {
     return <Result status="403" title="没有访问权限" />;

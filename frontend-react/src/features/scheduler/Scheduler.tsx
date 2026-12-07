@@ -5,6 +5,9 @@ import { EditOutlined, EllipsisOutlined, PlayCircleOutlined, PlusOutlined, Reloa
 import { PageContainer } from '@ant-design/pro-components/layout';
 import { Alert, App, Button, Card, Dropdown, Empty, Flex, Input, Pagination, Popconfirm, Segmented, Skeleton, Switch, Tag, Typography } from 'antd';
 import { useState } from 'react';
+import { Link } from 'react-router-dom';
+
+import { workspaceRoutes } from '../../app/routes';
 
 import { ApiError } from '../../api/client';
 import { operationMessage, requestOperation, useManagementRows, writeOptions } from '../../api/management';
@@ -37,11 +40,12 @@ function nextRunLabel(job: Job) {
   return (timestamp % 60_000 === 0 ? shanghaiTime : shanghaiTimeWithSeconds).format(timestamp);
 }
 
-export default function Scheduler({ csrfToken, canWrite, admin, inspector }: {
+export default function Scheduler({ csrfToken, canWrite, admin, inspector, canViewReports }: {
   csrfToken: string;
   canWrite: boolean;
   admin: boolean;
   inspector: string;
+  canViewReports: boolean;
 }) {
   const { message, modal } = App.useApp();
   const { rows, error, loading, refresh } = useManagementRows<Job>(jobsPath, 'jobs', 5000);
@@ -107,7 +111,10 @@ export default function Scheduler({ csrfToken, canWrite, admin, inspector }: {
             </Flex>
             <Flex wrap gap={8}>
               <Typography.Text type="secondary">{sourceName(job)}</Typography.Text>
-              {job.result_only && <Typography.Link href="/reports/center">报告中心</Typography.Link>}
+              {job.result_only && canViewReports && <Link to={{
+                pathname: workspaceRoutes.reportCenter,
+                search: job.db_info?.datasource_id ? new URLSearchParams({ source_id: job.db_info.datasource_id, mode: 'runs' }).toString() : '?mode=runs',
+              }}>报告中心</Link>}
             </Flex>
           </div>
           <div>
