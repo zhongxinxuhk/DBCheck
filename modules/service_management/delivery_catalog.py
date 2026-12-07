@@ -34,6 +34,7 @@ DELIVERABLES = {
 
 COMBINATIONS = {
     'register': [f'D{i:02}' for i in range(1, 8)],
+    'monitor': ['D08'],
     'week': ['D08', 'D11', 'D24'],
     'month': ['D09', 'D10', 'D12', 'D18', 'D19', 'D20', 'D21', 'D24'],
     'quarter': ['D22', *[f'D{i:02}' for i in range(1, 8)], 'D24'],

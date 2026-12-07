@@ -14,9 +14,10 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
           <label>周期组合<select id="rc-period"><option value="month">月度</option><option value="quarter">季度</option><option value="year">年度</option><option value="week">周度</option></select></label>
           <label>周期内日期<input id="rc-date" type="date" required></label>
           <label>数据截止时间<input id="rc-cutoff" type="datetime-local" step="1" required></label>
-          <label>报告类型<select id="rc-combination"><option value="run">巡检结果</option><option value="month" selected>月度报告包</option><option value="quarter">季度报告包</option><option value="year">年度报告包</option><option value="week">周度报告包</option><option value="register">七类台账</option><option value="custom">自选交付物</option></select></label>
+          <label>报告类型<select id="rc-combination"><option value="monitor">监控报告</option><option value="run">巡检结果</option><option value="month" selected>月度报告包</option><option value="quarter">季度报告包</option><option value="year">年度报告包</option><option value="week">周度报告包</option><option value="register">七类台账</option><option value="custom">自选交付物</option></select></label>
         </div>
-        <fieldset>
+        <p id="rc-monitor-hint" hidden>监控报告读取已保存的探测样本。请选择数据源、周期和工作表，预览可查看样本数及留存缺口。</p>
+        <fieldset id="rc-run-scope">
           <legend>已保存的巡检结果 <span id="rc-run-count">已选 0</span></legend>
           <p>选中结果后按所选记录导出，支持合并或逐条拆分。未选择时按数据源和周期汇总。</p>
           <p id="rc-batch-scope" hidden></p>

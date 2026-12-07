@@ -232,6 +232,7 @@ export default function LiveMetrics() {
           setFailure(undefined);
           setRefresh((value) => value + 1);
         }}>刷新</Button>
+        <Button href={'/reports/center?mode=monitor' + (id ? '&source_id=' + encodeURIComponent(id) : '')}>导出监控报告</Button>
         {last && Number.isFinite(Date.parse(last.ts)) && <Typography.Text type="secondary">
           最近采样 {sampleLabel.format(new Date(last.ts))}
         </Typography.Text>}

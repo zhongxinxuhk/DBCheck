@@ -8765,6 +8765,7 @@ function wfCloseRunDrawer() {
             <select id="monitor-instance-select" onchange="onMonitorInstanceChange()" data-page-node-id="b711CFx5UE07LF87mDwfvL">
               <option value="" data-i18n="webui.home_monitor_select_instance" data-page-node-id="nDsPRAEtwzQrM9qZuot3mF">请选择实例</option>
             </select>
+            <a class="btn btn-ghost" id="monitor-report-link" href="/reports/center?mode=monitor">导出监控报告</a>
             <span class="monitor-latency" id="monitor-latency-text" data-page-node-id="YXiV2drjyEsFzr9lz6eeGX"></span>
             <span class="monitor-updated" id="monitor-updated-text" data-page-node-id="uoYsnj0LHgnN3UIwmgBqhT"></span>
           </div>
@@ -24609,10 +24610,12 @@ async function loadMonitorSummary() {
       }).join('');
     if (cur) sel.value = cur;
     else if (monitorSummary.length) { sel.value = monitorSummary[0].instance_id; monitorCurrentId = monitorSummary[0].instance_id; }
+    updateMonitorReportLink(sel.value);
     if (monitorCurrentId) loadMonitorHistory(monitorCurrentId);
     else monitorShowFallback(i18n('webui.home_monitor_no_instance') || '暂无实例，请先在“数据源管理”中配置数据源');
   } catch (e) {
     console.error('loadMonitorSummary failed:', e);
+    updateMonitorReportLink('');
     if (sel) sel.innerHTML = '<option value="">' + (i18n('webui.home_monitor_select_instance') || '请选择实例') + '</option>';
     monitorShowFallback((i18n('webui.home_monitor_load_failed') || '实例列表加载失败') + ': ' + e.message);
     if (statusEl) statusEl.textContent = (i18n('webui.home_monitor_status_error') || '加载异常') + ': ' + e.message;
@@ -24623,10 +24626,16 @@ function refreshMonitorSummary() {
   loadMonitorSummary();
 }
 
+function updateMonitorReportLink(id) {
+  const link = document.getElementById('monitor-report-link');
+  if (link) link.href = '/reports/center?mode=monitor' + (id ? '&source_id=' + encodeURIComponent(id) : '');
+}
+
 function onMonitorInstanceChange() {
   const sel = document.getElementById('monitor-instance-select');
   if (!sel) return;
   monitorCurrentId = sel.value;
+  updateMonitorReportLink(monitorCurrentId);
   if (monitorCurrentId) loadMonitorHistory(monitorCurrentId);
 }
 

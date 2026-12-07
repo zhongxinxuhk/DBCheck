@@ -133,6 +133,13 @@
     const choice = $("combination").value;
     $("period").closest("label").hidden = ["run", "register"].includes(choice);
     $("date").closest("label").hidden = ["run", "register"].includes(choice);
+    $("monitor-hint").hidden = choice !== "monitor";
+    $("run-scope").hidden = choice === "monitor";
+    if (choice === "monitor") {
+      $("period").value = "week";
+      $("runs").querySelectorAll("input:checked").forEach((input) => { input.checked = false; });
+      updateResultSelection();
+    }
     if (choice === "custom") return;
     const selected =
       choice === "run" ? ["RUN"] : state.combinations[choice] || [];
@@ -376,7 +383,7 @@
     combination();
   };
   $("period").onchange = () => {
-    if (!checked($("runs")).length) {
+    if ($("combination").value !== "monitor" && !checked($("runs")).length) {
       $("combination").value = $("period").value;
       combination();
     }
@@ -387,6 +394,7 @@
   $("deliverables").onchange = () => {
     if (checked($("runs")).length) renderResults([]);
     $("combination").value = "custom";
+    combination();
     sheets();
   };
   $("asset-filter").oninput = () => {
@@ -407,7 +415,9 @@
       stats.className = "rc-stats";
       const labels = {
         assets: "资产",
-        runs: "采集批次",
+        runs: "巡检批次",
+        monitor_samples: "已保存监控样本",
+        monitor_detail_rows: "监控明细行",
         checks: "检查结果",
         uncollected_days: "缺采集天数",
         workflows: "服务记录",
@@ -418,7 +428,9 @@
         item.append(node("strong", v));
         stats.append(item);
       });
-      $("preview-result").replaceChildren(stats);
+      const monitor = data.monitoring;
+      const notes = [monitor?.status, monitor?.detail_truncated ? `监控明细仅包含最近 ${monitor.detail_limit} 条样本，汇总包含周期内留存的全部样本。` : ""].filter(Boolean);
+      $("preview-result").replaceChildren(stats, ...notes.map((note) => node("p", note)));
       message("覆盖预览已生成，缺失证据将在报告中保留状态");
     } catch (e) {
       message(e.message, true);
@@ -520,6 +532,8 @@
       option.value = record.id;
       $("event").append(option);
     });
+    const query = new URLSearchParams(location.search);
+    const monitoring = query.get("mode") === "monitor";
     checks(
       $("assets"),
       state.assets.map((a) => ({
@@ -536,15 +550,15 @@
           .filter(Boolean)
           .join(" · "),
       })),
-      [],
+      monitoring && query.has("source_id") ? [query.get("source_id")] : [],
     );
     checks(
       $("deliverables"),
       state.catalog.map((d) => ({ id: d.id, title: d.title })),
       [],
     );
+    if (monitoring) $("combination").value = "monitor";
     combination();
-    const query = new URLSearchParams(location.search);
     if (query.has("batch_id")) {
       await selectBatchResults(query.get("batch_id"));
     } else {
