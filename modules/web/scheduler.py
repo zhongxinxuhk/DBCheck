@@ -362,7 +362,7 @@ def _run_plugin_inspection_subprocess(db_info, inspector_name, handle=None, job_
 
     复用 ``modules/jdbc_inspection_cli.py``：该 CLI 在未被 gevent monkey-patch 的
     子进程里调用巡检执行服务，主进程（调度器线程）只负责 spawn、
-    读取 stdout 结束行（__DBCHECK_INSP_DONE__）并取回 ``report_path`` 供通知使用。
+    读取 stdout 结束行（__DBCHECK_INSP_DONE__）并取回入库结果或旧版报告。
 
     中止支持（#64）：子进程句柄登记到 handle.proc，用户取消时由取消方调用
     _kill_tree 直接终止进程树；本函数读 stdout 时会因管道关闭而结束，感知到
@@ -392,6 +392,7 @@ def _run_plugin_inspection_subprocess(db_info, inspector_name, handle=None, job_
             'datasource_id': db_info.get('datasource_id'),
             'owner_user_id': job_options.get('owner_user_id'),
             'owner_tenant_id': job_options.get('owner_tenant_id'),
+            'result_only': job_options.get('result_only') is True,
         },
     }
     raw = json.dumps(payload, ensure_ascii=True)
@@ -480,6 +481,9 @@ def _run_plugin_inspection_subprocess(db_info, inspector_name, handle=None, job_
     if final.get('status') != 'done':
         raise RuntimeError(final.get('error_msg') or '插件巡检执行失败')
 
+    if payload['task_metadata']['result_only'] and final.get('delivery_run_id') != payload['task_id']:
+        raise RuntimeError('巡检结果保存失败')
+
     # 同时回传子进程的巡检结果（含统一问题清单 auto_analyze）。
     # 历史 bug：此处曾只返回 report_path，把巡检上下文丢弃，导致定时通知统计不到
     # 问题数（issue_count=None → 消息中「问题数」缺失或显示为 0），而 docx 报告与
@@ -535,7 +539,8 @@ def _on_watchdog_timeout(job_id, db_type, state, guard, handle, gate):
 
 def _inspection_job_options(config):
     return {key: config[key] for key in
-            ('template_id', 'owner_user_id', 'owner_tenant_id') if config.get(key) is not None}
+            ('template_id', 'owner_user_id', 'owner_tenant_id', 'result_only')
+            if config.get(key) is not None}
 
 
 def _resolve_inspection_source(db_info, job_options=None):
@@ -681,6 +686,9 @@ def _run_inspection_core(job_id, db_info, inspector_name, notify_on_done, handle
     try:
         # 中止检查点：采集开始前（#64）
         _check_cancelled(job_id, handle, '准备采集')
+        result_only = (job_options or {}).get('result_only') is True
+        if result_only and not db_info.get('datasource_id'):
+            raise ValueError('仅保存巡检结果须绑定已登记的数据源')
 
         # SSH 信息（如果有）
         ssh_info = None
@@ -719,7 +727,10 @@ def _run_inspection_core(job_id, db_info, inspector_name, notify_on_done, handle
         # 原生类型也沿用同一套连接参数、报告模板和台账关联。
         from modules.db_types.dbtype_registry import get_db_meta
         from modules.jdbc_inspection_cli import JVM_INSPECTION_DB_TYPES
-        if db_type in JVM_INSPECTION_DB_TYPES or get_db_meta(db_type) is not None:
+        supports_isolation = db_type in JVM_INSPECTION_DB_TYPES or get_db_meta(db_type) is not None
+        if result_only and not supports_isolation:
+            raise ValueError('此巡检器暂不支持结果入库')
+        if supports_isolation:
             _sub_ret = _run_plugin_inspection_subprocess(
                 db_info, inspector_name, handle=handle, job_options=job_options)
             if isinstance(_sub_ret, (tuple, list)):
@@ -759,18 +770,21 @@ def _run_inspection_core(job_id, db_info, inspector_name, notify_on_done, handle
             _check_cancelled(job_id, handle, '插件采集')
             report_file = _run_plugin_inspection(db_info, inspector_name, ssh_info)
 
-        if not report_file:
+        result_id = (inspection_ctx or {}).get('delivery_run_id') if result_only else None
+        if result_only:
+            if not result_id:
+                raise RuntimeError('巡检结果保存失败')
+            logger.info('[%s] 巡检结果已入库: %s', job_id, result_id)
+        elif not report_file:
             raise RuntimeError('Word 报告渲染失败')
+        else:
+            logger.info('[%s] 巡检完成: %s', job_id, report_file)
 
-        logger.info('[%s] 巡检完成: %s', job_id, report_file)
-
-        # 中止检查点：已出报告但被中止时不再发通知（避免半截结果误导）
         _check_cancelled(job_id, handle, '发送通知')
-
-        # 发送通知
         if notify_on_done:
-            _send_notifications(job_id, db_info, report_file, error=None,
-                                context=inspection_ctx, issues=notification_issues)
+            _send_notifications(job_id, db_info, None if result_only else report_file,
+                                context=inspection_ctx, issues=notification_issues,
+                                result_only=result_only)
 
     except InspectionCancelled:
         # 用户主动中止：不是失败，不发失败告警
@@ -898,13 +912,13 @@ def _create_report_share(job_id, db_info, report_file, issues, context=None):
 
 
 def _send_notifications(job_id, db_info, report_file, error=None, context=None,
-                        issues=None):
+                        issues=None, result_only=False):
     """发送邮件和 Webhook 通知"""
     from modules.notify import EmailNotifier, WebhookNotifier, _load_config
 
     label = db_info.get('label', db_info.get('host', '未知'))
     db_type = db_info.get('db_type', 'unknown')
-    status = '失败' if error else '完成'
+    status = '失败' if error else ('结果已入库' if result_only else '完成')
 
     # 统一从 dbc_config.json 的 notification 节点加载配置（与 Web UI 保存/测试同一来源）。
     # 历史 bug：此处曾直接读取旧文件 notifier_config.json，而配置实际保存在
@@ -931,8 +945,25 @@ def _send_notifications(job_id, db_info, report_file, error=None, context=None,
     if email_cfg.get('recipients') and not error:
         try:
             notifier = EmailNotifier(cfg['email'])
-            notifier.send_report(label, db_type, report_file,
-                                 issue_count=issue_count, report_url=report_url)
+            if result_only:
+                from html import escape
+                from modules.core.data_security import ensure_egress_allowed, redact
+
+                ensure_egress_allowed('https://' + notifier.host)
+                if notifier.port != 465 and not notifier.use_tls:
+                    raise ValueError('邮件通知须启用验证证书的TLS')
+                source = escape(redact(label, mask_identity=True))
+                issue_summary = f'，发现 {issue_count} 个问题' if issue_count is not None else ''
+                sent, _ = notifier.send_alert_mail(
+                    'DBPulse 定时巡检结果通知',
+                    f'<p>{source} 的巡检结果已入库{issue_summary}。</p>'
+                    '<p>请登录报告中心查看结果并按需导出。</p>',
+                )
+                if not sent:
+                    raise RuntimeError('邮件通知发送失败')
+            else:
+                notifier.send_report(label, db_type, report_file,
+                                     issue_count=issue_count, report_url=report_url)
             logger.info('[%s] 邮件通知已发送', job_id)
         except Exception as e:
             logger.error('[%s] 邮件发送失败: %s', job_id, e)
@@ -1284,6 +1315,10 @@ class SchedulerManager:
         # 密码未修改时沿用旧值（数据源模式无 password 字段，不受影响）
         old_db = old.get('db_info', {}) or {}
         new_db = dict(cfg.get('db_info', {}) or {})
+        if ('result_only' not in cfg and new_db.get('datasource_id')
+                and old_db.get('datasource_id') == new_db['datasource_id']
+                and old.get('result_only') is True):
+            cfg['result_only'] = True
         new_pwd = new_db.get('password')
         if (not new_db.get('datasource_id') and (not new_pwd or new_pwd == '***')
                 and old_db.get('password')):

@@ -15,6 +15,7 @@ export interface Job {
   name: string;
   inspector_name?: string;
   notify_on_done?: boolean;
+  result_only?: boolean;
   cron?: Cron;
   template_id?: number;
   enabled?: boolean;
@@ -100,6 +101,7 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
           name,
           label: name,
           datasource_id: values.datasource_id,
+          result_only: true,
           inspector_name: values.inspector_name?.trim(),
           notify_on_done: values.notify_on_done,
           template_id: values.template_id ?? null,
@@ -217,7 +219,7 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
           ))}
         </Row>}
         <Alert className="management-feedback" type="info" showIcon
-          title={preview || (knownCycle ? '请填写完整的执行时间' : '按自定义周期执行')} description="调度时区为北京时间（UTC+8）。" />
+          title={preview || (knownCycle ? '请填写完整的执行时间' : '按自定义周期执行')} description="按北京时间（UTC+8）调度。巡检结束后保存结果，可在报告中心按需导出。" />
         <Form.Item name="name" label="任务名称">
           <Input placeholder={selected ? `${selected.name || selected.id}巡检` : '可选，默认根据数据源命名'} />
         </Form.Item>

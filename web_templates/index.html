@@ -9763,6 +9763,8 @@ function wfCloseRunDrawer() {
             </label>
           </div>
 
+          <p class="field-hint">绑定数据源的任务保存后，巡检结果会自动入库，可在报告中心按需导出。</p>
+
           <div class="btn-row" style="margin-top:20px;" data-page-node-id="tiwldK4qPTMbD23s20ayjm">
             <button class="btn btn-ghost" onclick="testJobDb()" style="font-size:12px;" data-page-node-id="6HoJikIyeiRWVRs33Gy9pn">🔗 测试连接</button>
             <div style="flex:1" data-page-node-id="3eor6ovYzx86vb7cL4R7Nq"></div>
@@ -21212,7 +21214,8 @@ function renderJobList(jobs) {
         <div style="flex:1">
           <div style="font-weight:600;margin-bottom:4px;color:var(--text);">${escHtml(job.name)}${stateBadge}</div>
           <div style="font-size:12px;color:var(--text-muted);">
-            ${dbTypeDisplay} · ${hostDisplay}${userDisplay} · ${cronText}
+            ${dbTypeDisplay} · ${hostDisplay}${userDisplay} · ${escHtml(cronText)}
+            ${job.result_only === true ? ' · <a href="/reports/center">结果入库 · 报告中心</a>' : ''}
           </div>
         </div>
         <div style="display:flex;align-items:center;gap:8px;">
@@ -21779,6 +21782,7 @@ async function saveJob() {
     const jobData = {
       name: name,
       datasource_id: dsId,
+      result_only: true,
       label: name,
       inspector_name: (document.getElementById('job-inspector')?.value || '').trim(),
       notify_on_done: document.getElementById('job-notify').checked,

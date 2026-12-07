@@ -25,6 +25,93 @@ from modules.intelligence.task_runner import TaskRunner
 from modules.inspection import sql_safety as safety
 
 
+class NativeScheduledInspectionTest(unittest.TestCase):
+    def test_worker_requires_matching_archived_result(self):
+        import io
+        import json
+        from modules.jdbc_inspection_cli import DONE_PREFIX
+        from modules.web import scheduler
+
+        db_info = {'db_type': 'mysql', 'datasource_id': 'source-1'}
+        config = {'result_only': True, 'owner_user_id': 1, 'owner_tenant_id': 2}
+
+        class Worker:
+            def __init__(self, outcome):
+                self.stdin = self
+                self.returncode = 0
+                self.outcome = outcome
+
+            def write(self, raw):
+                self.payload = json.loads(raw)
+                result = {'status': 'done', **self.outcome(self.payload['task_id'])}
+                self.stdout = io.StringIO(DONE_PREFIX + json.dumps(result) + '\n')
+
+            def close(self):
+                pass
+
+            def wait(self, timeout):
+                return self.returncode
+
+            def poll(self):
+                return self.returncode
+
+        for outcome, options, expected in [
+            (lambda task_id: {'delivery_run_id': task_id}, config, None),
+            (lambda _: {}, config, '巡检结果保存失败'),
+            (lambda _: {'report_path': 'legacy.docx'}, {}, 'legacy.docx'),
+        ]:
+            with self.subTest(expected=expected):
+                worker = Worker(outcome)
+                with patch('subprocess.Popen', return_value=worker):
+                    if expected == '巡检结果保存失败':
+                        with self.assertRaisesRegex(RuntimeError, expected):
+                            scheduler._run_plugin_inspection_subprocess(db_info, 'DBA', job_options=options)
+                    else:
+                        path, result = scheduler._run_plugin_inspection_subprocess(
+                            db_info, 'DBA', job_options=options)
+                        self.assertEqual(path, expected)
+                        if options:
+                            self.assertEqual(result['delivery_run_id'], worker.payload['task_id'])
+                self.assertEqual(worker.payload['task_metadata'], {
+                    'datasource_id': 'source-1',
+                    'owner_user_id': options.get('owner_user_id'),
+                    'owner_tenant_id': options.get('owner_tenant_id'),
+                    'result_only': bool(options),
+                })
+
+    def test_notification_uses_summary_only_after_capture(self):
+        from modules.web import scheduler
+
+        db_info = {'db_type': 'mysql', 'datasource_id': 'source-1', 'label': '<demo>'}
+        config = {'email': {'recipients': ['fixture@example.net']},
+                  'webhook': {'url': 'https://example.net/fixture'}}
+        worker_result = {'delivery_run_id': 'sched-test', 'auto_analyze': []}
+        with (
+            patch.object(scheduler, '_run_plugin_inspection_subprocess', return_value=(None, worker_result)),
+            patch.object(scheduler, '_create_report_share') as share,
+            patch('modules.notify._load_config', return_value=config),
+            patch('modules.notify.EmailNotifier') as email_cls,
+            patch('modules.notify.WebhookNotifier') as webhook_cls,
+            patch('modules.core.data_security.ensure_egress_allowed') as check_egress,
+        ):
+            email = email_cls.return_value
+            email.host = 'smtp.example.net'
+            email.port = 465
+            email.send_alert_mail.return_value = (True, '')
+            scheduler._run_inspection_core('fixture-job', db_info, 'DBA', True,
+                                           job_options={'result_only': True})
+            share.assert_not_called()
+            email.send_report.assert_not_called()
+            email.send_alert_mail.assert_called_once()
+            check_egress.assert_called_once_with('https://smtp.example.net')
+            self.assertIn('&lt;demo&gt;', email.send_alert_mail.call_args.args[1])
+            self.assertIn('已入库', email.send_alert_mail.call_args.args[1])
+            kwargs = webhook_cls.return_value.send_alert.call_args.kwargs
+            self.assertEqual(kwargs['status'], '结果已入库')
+            self.assertIsNone(kwargs['report_file'])
+            self.assertFalse(kwargs['report_url'])
+
+
 class ScheduledInspectionTest(unittest.TestCase):
     def setUp(self):
         self.f = operations_test.OperationsTest("test_options_and_template_render")
