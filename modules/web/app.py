@@ -5099,6 +5099,34 @@ def api_scheduler_update(job_id):
         return jsonify({'ok': False, 'error': str(e)}), 500
 
 
+@app.route('/api/scheduler/jobs/<job_id>/migrate', methods=['POST'])
+def api_scheduler_migrate(job_id):
+    """Bind a legacy inspection task to result storage."""
+    from modules.web.scheduler import MigrationConflict
+
+    body = request.get_json(silent=True)
+    if not isinstance(body, dict):
+        return jsonify(ok=False, error='迁移参数须为对象'), 400
+    source = body.get('datasource_id')
+    if source is not None and (not isinstance(source, str) or not source.strip()):
+        return jsonify(ok=False, error='无效的数据源编号'), 400
+    sm = _get_scheduler()
+    error = _scheduler_job_error(sm, job_id)
+    if error is not None:
+        return error
+    try:
+        sm.migrate_job(job_id, g.security_principal, source)
+    except MigrationConflict as failure:
+        return jsonify(ok=False, error=str(failure)), 409
+    except PermissionError as failure:
+        return jsonify(ok=False, error=str(failure)), 403
+    except LookupError as failure:
+        return jsonify(ok=False, error=str(failure)), 404
+    except ValueError as failure:
+        return jsonify(ok=False, error=str(failure)), 400
+    return jsonify(ok=True, job_id=job_id, result_only=True)
+
+
 @app.route('/api/scheduler/jobs/<job_id>', methods=['DELETE'])
 def api_scheduler_delete(job_id):
     """删除定时任务"""

@@ -38,8 +38,9 @@ interface FormValues extends ScheduleFields {
   enabled: boolean;
 }
 
-export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
+export default function JobEditor({ job, migrate = false, inspector, csrfToken, close, saved }: {
   job?: Job;
+  migrate?: boolean;
   inspector: string;
   csrfToken: string;
   close: () => void;
@@ -74,7 +75,7 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
   }, [sourceAttempt]);
 
   useEffect(() => {
-    if (!type) return;
+    if (!type || migrate) return;
     const controller = new AbortController();
     requestJson<{ success: boolean; data: Template[] }>(
       `/api/inspection/templates?db_type=${encodeURIComponent(type)}`, { signal: controller.signal },
@@ -83,12 +84,12 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
       if (!controller.signal.aborted) setCatalog({ type, templates: data });
     }).catch(() => { if (!controller.signal.aborted) setCatalog({ type }); });
     return () => controller.abort();
-  }, [type, templateAttempt]);
+  }, [type, templateAttempt, migrate]);
 
   async function save(values: FormValues) {
     if (saving || !selected || selected.enabled === false) return;
     const cron = scheduleCron(values);
-    if (values.cycle === 'fields' && !Object.values(cron).some((value) => value !== '*')) {
+    if (!migrate && values.cycle === 'fields' && !Object.values(cron).some((value) => value !== '*')) {
       setError('请至少填写一个有具体值的时间字段。');
       return;
     }
@@ -96,6 +97,12 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
     setSaving(true);
     setError(undefined);
     try {
+      if (migrate && job) {
+        await requestOperation(`${jobsPath}/${encodeURIComponent(job.id)}/migrate`,
+          writeOptions(csrfToken, 'POST', { datasource_id: values.datasource_id }));
+        saved();
+        return;
+      }
       const result = await requestOperation<{ ok: boolean; enabled?: boolean }>(job ? `${jobsPath}/${encodeURIComponent(job.id)}` : jobsPath,
         writeOptions(csrfToken, job ? 'PUT' : 'POST', {
           name,
@@ -110,7 +117,7 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
         }));
       saved(result.enabled);
     } catch (failure) {
-      setError(operationMessage(failure, '保存失败，请确认巡检周期、数据源和权限后重试。'));
+      setError(operationMessage(failure, migrate ? '迁移失败，请确认数据源和权限后重试。' : '保存失败，请确认巡检周期、数据源和权限后重试。'));
     } finally {
       setSaving(false);
     }
@@ -137,12 +144,12 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
   const preview = knownCycle && !hasClearedNumber ? scheduleLabel(scheduleCron(currentSchedule)) : undefined;
 
   return (
-    <Drawer open title={job ? '编辑巡检任务' : '新建巡检任务'} size={600} styles={{ wrapper: { maxWidth: '100vw' } }}
+    <Drawer open title={migrate ? '迁移到结果入库' : job ? '编辑巡检任务' : '新建巡检任务'} size={600} styles={{ wrapper: { maxWidth: '100vw' } }}
       onClose={close} closable={!saving} keyboard={!saving} mask={{ closable: false }}
       footer={<Flex gap={8} justify="end">
         <Button onClick={close} disabled={saving}>取消</Button>
         <Button type="primary" loading={saving} disabled={!sources || Boolean(limitedSources)}
-          onClick={() => form.submit()}>{job ? '保存修改' : '创建任务'}</Button>
+          onClick={() => form.submit()}>{migrate ? '确认迁移' : job ? '保存修改' : '创建任务'}</Button>
       </Flex>}>
       <Form form={form} layout="vertical" onFinish={() => void save(form.getFieldsValue(true))}
         disabled={saving} scrollToFirstError
@@ -158,14 +165,17 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
         {limitedSources && <Alert className="management-feedback" type="info" showIcon
           title="暂无可用于巡检的已启用数据源"
           action={<Button href="/#datasources" target="_blank" rel="noreferrer">管理数据源</Button>} />}
+        {migrate && <Alert className="management-feedback" type="info" title={job?.name}
+          description="保留巡检周期、启用状态、模板和历史报告。迁移后可在报告中心按需导出。" showIcon />}
         <Form.Item name="datasource_id" label="巡检哪个数据源？" rules={[{ required: true, message: '请选择一个已启用的数据源' }, {
           validator: (_, value) => !value || sources?.some(({ id, enabled }) => id === value && enabled !== false)
             ? Promise.resolve() : Promise.reject(new Error('此数据源不可用，请重新选择')),
         }]}>
           <Select aria-label="数据源" placeholder="选择已保存的数据源" showSearch optionFilterProp="label"
-            options={sourceOptions} loading={!sources && !sourceError}
+            options={sourceOptions} loading={!sources && !sourceError} disabled={migrate && Boolean(currentSource)}
             onChange={() => form.setFieldValue('template_id', undefined)} />
         </Form.Item>
+        {!migrate && <>
         <Form.Item name="cycle" label="多久执行一次？">
           <Select aria-label="执行周期" options={cycleOptions.map(([value, label]) => ({ value, label }))} />
         </Form.Item>
@@ -249,6 +259,7 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
             </Space>
           </>,
         }]} />
+        </>}
       </Form>
     </Drawer>
   );
