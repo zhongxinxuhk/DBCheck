@@ -752,8 +752,8 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
         if task:
             task['ai_advice'] = context.get('ai_advice', '')
 
-        # 生成报告
-        _emit('inspection_step', {'step': 3, 'msg': _t('webui.log_generating_report').format(ts=_ts())})
+        result_only = bool(task and task.get('result_only'))
+        _emit('inspection_step', {'step': 3, 'msg': '正在整理巡检结果'})
         label_name = db_info.get('name', cfg['label_default'])
         db_name = db_info.get('database') or cfg['db_name_default']
 
@@ -763,18 +763,20 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
 
         inspector_nm = db_info.get('inspector_name') or inspector_name or 'Jack'
 
-        reports_dir = str(paths.REPORTS_DIR)
-        os.makedirs(reports_dir, exist_ok=True)
-        timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
-        filename_tmpl = _t(cfg['filename_key'])
-        # 数据源名称由用户输入，可能含 Windows 非法字符（如 10.60.6.216:1433
-        # 里的冒号）或超长；直接拼进文件名会让 Document.save() 抛 OSError，
-        # 最终只显示「生成报告文件失败」。这里统一收敛为安全文件名。
-        from modules.core.filename_safety import build_report_filename
-        file_name = build_report_filename(
-            filename_tmpl, ip=db_info['ip'], name=label_name, timestamp=timestamp,
-            suffix=task_id, extension='.docx')
-        ofile = os.path.join(reports_dir, file_name)
+        file_name = ofile = ''
+        if not result_only:
+            reports_dir = str(paths.REPORTS_DIR)
+            os.makedirs(reports_dir, exist_ok=True)
+            timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
+            filename_tmpl = _t(cfg['filename_key'])
+            # 数据源名称由用户输入，可能含 Windows 非法字符（如 10.60.6.216:1433
+            # 里的冒号）或超长；直接拼进文件名会让 Document.save() 抛 OSError，
+            # 最终只显示「生成报告文件失败」。这里统一收敛为安全文件名。
+            from modules.core.filename_safety import build_report_filename
+            file_name = build_report_filename(
+                filename_tmpl, ip=db_info['ip'], name=label_name, timestamp=timestamp,
+                suffix=task_id, extension='.docx')
+            ofile = os.path.join(reports_dir, file_name)
 
         from modules.core.data_security import redact
         # 台账自动同步只使用采集结果，不读取任何凭据；在脱敏前保留基础属性快照。
@@ -833,82 +835,8 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
         except Exception as e:
             _emit('log', {'msg': f"[插件] 执行跳过: {e}"})
 
-        try:
-            ofile_result = data.generate_report(ofile, inspector_nm)
-        finally:
-            session_closed = True
-            close_inspection_sessions(data, cfg['conn_attr'])
-        print(f"[DEBUG] generate_report 返回: {ofile_result}")
-        print(f"[DEBUG] ofile 路径: {ofile}")
-        if ofile_result and os.path.exists(ofile_result):
-            print(f"[DEBUG] 文件确实存在，大小: {os.path.getsize(ofile_result)}")
-        if not ofile_result:
-            # 报告生成在引擎内部已被 try/except 包裹，真实异常只打到进程 stdout；
-            # Windows 打包版通常没有控制台，web 日志里只剩一句「生成报告文件失败」。
-            # 这里把引擎捕获的失败原因一并抛出并推送到前端日志，保证可回溯。
-            _writable = os.access(reports_dir, os.W_OK)
-            _detail = str(
-                getattr(data, 'last_report_error', '')
-                or getattr(getattr(data, 'inspector', None), 'last_report_error', '')
-                or ''
-            ).strip()
-            print(f"[ERROR] generate_report 返回空 ({ofile_result})；"
-                  f"目标路径={ofile}；目录可写={_writable}；"
-                  f"文件已存在={os.path.exists(ofile)}；原因={_detail or '未知'}")
-            _msg = _t('webui.err_report_generate')
-            if _detail:
-                _msg = f'{_msg}：{_detail}'
-            _emit('log', {'msg': f"[ERROR] {_msg}（报告文件：{file_name}）"})
-            raise RuntimeError(_msg)
-        _warnings = list(getattr(data, '_report_warnings', []) or [])
-        if not _warnings:
-            _warnings = list(
-                getattr(getattr(data, 'inspector', None), '_report_warnings', []) or []
-            )
-        for _warning in _warnings:
-            _emit('log', {'msg': f'[WARN] {_warning}'})
-        _emit('log', {'msg': _t('webui.log_report_ok').format(fname=file_name)})
-        print(f"[REPORT] 报告已生成: {ofile_result}")
-        print(f"[REPORT] 文件是否存在: {os.path.exists(ofile_result)}")
-
-        # 台账自动同步：只处理有数据源归属的成功巡检；失败仅记录，不影响巡检结果。
-        _inventory_sync_result = {}
-        if task and task.get('datasource_id'):
-            try:
-                from modules.operations.inventory_sync import apply_inspection_observation
-                _inventory_sync_result = apply_inspection_observation(
-                    instance_id=task.get('datasource_id'),
-                    task_id=task_id,
-                    tenant_id=task.get('owner_tenant_id'),
-                    user_id=task.get('owner_user_id'),
-                    basic_info=_inventory_basic_info,
-                    system_info=_inventory_system_info,
-                    report_path=ofile,
-                    observed_tables=_inventory_specialized,
-                )
-                _sync_status = _inventory_sync_result.get('status')
-                if _sync_status == 'applied':
-                    _emit('log', {
-                        'msg': '[台账] 已自动更新 %d 个字段：%s' % (
-                            len(_inventory_sync_result.get('changed') or []),
-                            '、'.join(_inventory_sync_result.get('changed') or []),
-                        )
-                    })
-                elif _sync_status == 'failed':
-                    _emit('log', {
-                        'msg': '[台账] 自动同步失败：%s' % _inventory_sync_result.get('reason', '未知错误')
-                    })
-            except Exception as _sync_error:
-                _inventory_sync_result = {
-                    'status': 'failed',
-                    'reason': str(_sync_error)[:300],
-                }
-                _emit('log', {'msg': '[台账] 自动同步异常：%s' % str(_sync_error)[:300]})
-
         # 智能分析：统一问题汇总口径
-        # 与 docx 报告（_append_chapters 内部同样调用 collect_issues）、定时巡检通知
-        # （scheduler._collect_issues）、巡检历史（run.py/_record_inspection）共用
-        # collect_issues 生成的同一份问题清单，保证四处数量完全一致。
+        # 先固化统一问题清单，归档和可选报告使用同一份结果。
         try:
             _analyzer_mod = __import__('modules.inspection.analyzer', fromlist=['_'])
             auto_analyze = _analyzer_mod.collect_issues(
@@ -926,33 +854,6 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
             if task:
                 task['auto_analyze'] = auto_analyze
             _emit('log', {'msg': f"[警告] 智能分析失败: {e}；保留已有 {len(auto_analyze)} 项"})
-
-        # 历史快照
-        try:
-            context['_report_task_id'] = task_id
-            context['_report_file_name'] = file_name
-            from modules.inspection.analyzer import HistoryManager
-            hm = HistoryManager(BASE_DIR)
-            hm.save_snapshot(
-                db_type=cfg['history_db_type'],
-                host=db_info['ip'],
-                port=db_info['port'],
-                label=db_info.get('name', db_info['ip']),
-                context=context
-            )
-        except Exception as e:
-            _emit('log', {'msg': f"[警告] 历史快照保存失败: {e}"})
-
-        # 保存报告中心的同批观测，复用已登记数据源和台账。
-        _delivery_run_id = None
-        if task and task.get('datasource_id'):
-            try:
-                from modules.service_management.delivery_capture import capture_inspection
-                _delivery_observation = capture_inspection(
-                    {**task, 'id': task_id, 'report_path': ofile}, context)
-                _delivery_run_id = (_delivery_observation or {}).get('id')
-            except Exception as error:
-                _emit('log', {'msg': '[报告中心] 观测归档失败：%s' % str(error)[:200]})
 
         # 计算评分和风险等级（供前端展示使用）
         risk_count = context.get('risk_count', 0)
@@ -988,6 +889,127 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
         else:
             risk_level = 'critical'
 
+        context['_inspection_issues_finalized'] = True
+        if result_only:
+            session_closed = True
+            close_inspection_sessions(data, cfg['conn_attr'])
+
+        # 结果归档先于文件渲染，导出出错时仍能从报告中心选取证据。
+        observation = None
+        if task and task.get('datasource_id'):
+            try:
+                from modules.service_management.delivery_capture import capture_inspection
+                observation = capture_inspection({**task, 'id': task_id}, context, summary={
+                    'health_score': health_score, 'risk_count': risk_count, 'risk_level': risk_level,
+                    'template_id': template_id, 'chapter_ids': chapter_ids, 'db_type': cfg['history_db_type'],
+                })
+                if observation is None and result_only:
+                    raise ValueError('巡检结果缺少可验证的数据源归属')
+            except Exception as error:
+                if result_only:
+                    raise RuntimeError('巡检结果保存失败') from error
+                _emit('log', {'msg': '[巡检结果] 归档失败：%s' % str(error)[:200]})
+        _delivery_run_id = observation['id'] if observation else None
+        if task:
+            task['delivery_run_id'] = _delivery_run_id
+
+        if not result_only:
+            _emit('inspection_step', {'step': 3, 'msg': _t('webui.log_generating_report').format(ts=_ts())})
+            try:
+                ofile_result = data.generate_report(ofile, inspector_nm)
+            finally:
+                session_closed = True
+                close_inspection_sessions(data, cfg['conn_attr'])
+            print(f"[DEBUG] generate_report 返回: {ofile_result}")
+            print(f"[DEBUG] ofile 路径: {ofile}")
+            if ofile_result and os.path.exists(ofile_result):
+                print(f"[DEBUG] 文件确实存在，大小: {os.path.getsize(ofile_result)}")
+            if not ofile_result:
+                # 报告生成在引擎内部已被 try/except 包裹，真实异常只打到进程 stdout；
+                # Windows 打包版通常没有控制台，web 日志里只剩一句「生成报告文件失败」。
+                # 这里把引擎捕获的失败原因一并抛出并推送到前端日志，保证可回溯。
+                _writable = os.access(reports_dir, os.W_OK)
+                _detail = str(
+                    getattr(data, 'last_report_error', '')
+                    or getattr(getattr(data, 'inspector', None), 'last_report_error', '')
+                    or ''
+                ).strip()
+                print(f"[ERROR] generate_report 返回空 ({ofile_result})；"
+                      f"目标路径={ofile}；目录可写={_writable}；"
+                      f"文件已存在={os.path.exists(ofile)}；原因={_detail or '未知'}")
+                _msg = _t('webui.err_report_generate')
+                if _detail:
+                    _msg = f'{_msg}：{_detail}'
+                _emit('log', {'msg': f"[ERROR] {_msg}（报告文件：{file_name}）"})
+                raise RuntimeError(_msg)
+            _warnings = list(getattr(data, '_report_warnings', []) or [])
+            if not _warnings:
+                _warnings = list(
+                    getattr(getattr(data, 'inspector', None), '_report_warnings', []) or []
+                )
+            for _warning in _warnings:
+                _emit('log', {'msg': f'[WARN] {_warning}'})
+            _emit('log', {'msg': _t('webui.log_report_ok').format(fname=file_name)})
+            print(f"[REPORT] 报告已生成: {ofile_result}")
+            print(f"[REPORT] 文件是否存在: {os.path.exists(ofile_result)}")
+
+            if observation:
+                try:
+                    from modules.service_management.delivery_capture import link_inspection_report
+                    link_inspection_report(observation, task.get('owner_user_id'), ofile)
+                except Exception as error:
+                    _emit('log', {'msg': '[报告中心] 报告关联失败：%s' % str(error)[:200]})
+
+        # 台账自动同步：只处理有数据源归属的成功巡检；失败仅记录，不影响巡检结果。
+        _inventory_sync_result = {}
+        if task and task.get('datasource_id'):
+            try:
+                from modules.operations.inventory_sync import apply_inspection_observation
+                _inventory_sync_result = apply_inspection_observation(
+                    instance_id=task.get('datasource_id'),
+                    task_id=task_id,
+                    tenant_id=task.get('owner_tenant_id'),
+                    user_id=task.get('owner_user_id'),
+                    basic_info=_inventory_basic_info,
+                    system_info=_inventory_system_info,
+                    report_path=ofile,
+                    observed_tables=_inventory_specialized,
+                )
+                _sync_status = _inventory_sync_result.get('status')
+                if _sync_status == 'applied':
+                    _emit('log', {
+                        'msg': '[台账] 已自动更新 %d 个字段：%s' % (
+                            len(_inventory_sync_result.get('changed') or []),
+                            '、'.join(_inventory_sync_result.get('changed') or []),
+                        )
+                    })
+                elif _sync_status == 'failed':
+                    _emit('log', {
+                        'msg': '[台账] 自动同步失败：%s' % _inventory_sync_result.get('reason', '未知错误')
+                    })
+            except Exception as _sync_error:
+                _inventory_sync_result = {
+                    'status': 'failed',
+                    'reason': str(_sync_error)[:300],
+                }
+                _emit('log', {'msg': '[台账] 自动同步异常：%s' % str(_sync_error)[:300]})
+
+        # 历史快照
+        try:
+            context['_report_task_id'] = task_id
+            context['_report_file_name'] = file_name
+            from modules.inspection.analyzer import HistoryManager
+            hm = HistoryManager(BASE_DIR)
+            hm.save_snapshot(
+                db_type=cfg['history_db_type'],
+                host=db_info['ip'],
+                port=db_info['port'],
+                label=db_info.get('name', db_info['ip']),
+                context=context
+            )
+        except Exception as e:
+            _emit('log', {'msg': f"[警告] 历史快照保存失败: {e}"})
+
         # 先设置 task['result']，确保前端一定能拿到结果（不受 Pro 记录保存影响）
         if task:
             _aa = task.get('auto_analyze') or []
@@ -1018,6 +1040,7 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
                 'basic_info': _inventory_basic_info,
                 'inventory_sync': _inventory_sync_result,
                 'delivery_run_id': _delivery_run_id,
+                'result_only': result_only,
             }
             # status 必须在 result 之后设置，避免前端轮询到 done 但 result 还是空的
             task['status'] = 'done'

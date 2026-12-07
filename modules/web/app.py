@@ -1921,7 +1921,7 @@ def _run_inspection_subprocess(task_id, db_type, db_info, inspector_name,
         'isolate_process': bool(tasks.get(task_id, {}).get('isolate_process')),
         'inspection_limits': tasks.get(task_id, {}).get('inspection_limits', {}),
         'task_metadata': {key: tasks.get(task_id, {}).get(key) for key in
-                          ('datasource_id', 'owner_user_id', 'owner_tenant_id')},
+                          ('datasource_id', 'owner_user_id', 'owner_tenant_id', 'result_only')},
     }
 
     _in_fd, _in_path = _tf.mkstemp(prefix='dbc_jdbc_insp_in_', suffix='.json')
@@ -1944,7 +1944,6 @@ def _run_inspection_subprocess(task_id, db_type, db_info, inspector_name,
                     _hub_log(msg, 'inspection')
                     _append_task_log(task_id, msg)
             elif event == 'done':
-                task['status'] = 'done'
                 task.setdefault('report_path', data.get('report_path'))
                 task.setdefault('ai_advice', data.get('ai_advice'))
             elif event == 'error':
@@ -2016,7 +2015,6 @@ def _run_inspection_subprocess(task_id, db_type, db_info, inspector_name,
                     done_seen = True
                     _t = tasks.get(task_id)
                     if _t:
-                        _t['status'] = _final.get('status', _t.get('status', 'done'))
                         _t['report_path'] = _final.get('report_path') or _t.get('report_path')
                         _t['ai_advice'] = _final.get('ai_advice') or _t.get('ai_advice')
                         _t['error_msg'] = _final.get('error_msg') or _t.get('error_msg')
@@ -2030,6 +2028,9 @@ def _run_inspection_subprocess(task_id, db_type, db_info, inspector_name,
                             _t['report_file'] = _final['report_file']
                         if _final.get('report_name'):
                             _t['report_name'] = _final['report_name']
+                        if _final.get('delivery_run_id'):
+                            _t['delivery_run_id'] = _final['delivery_run_id']
+                        _t['status'] = _final.get('status', _t.get('status', 'done'))
                 except Exception:
                     pass
 
@@ -3790,6 +3791,9 @@ def api_start_inspection():
 
         # 支持通过数据源ID获取连接信息
         datasource_id = data.get('datasource_id')
+        result_only = data.get('result_only', False)
+        if not isinstance(result_only, bool) or (result_only and not datasource_id):
+            return jsonify(ok=False, msg='仅保存巡检结果时须选择已登记的数据源'), 400
         source = data
         if datasource_id:
             from modules.pro import get_instance_manager
@@ -3825,6 +3829,7 @@ def api_start_inspection():
             'db_info':       db_info,
             'datasource_id': data.get('datasource_id') or None,
             'isolate_process': True,
+            'result_only': result_only,
             'execution_complete': False,
             'inspection_limits': inspection_limits,
             'inspection_timeout': inspection_timeout,
@@ -4905,6 +4910,7 @@ def api_task_status(task_id):
         'result': result if isinstance(result, dict) else {},
         'report_file': task.get('report_file', ''),
         'report_name': task.get('report_name', ''),
+        'delivery_run_id': task.get('delivery_run_id'),
     }
     if isinstance(result, dict):
         resp.update(result)

@@ -3026,7 +3026,8 @@ class BaseInspectionEngine:
             # Oracle 已在入口（main_oracle_full）单独修复，此处覆盖其余所有内置库型。
             try:
                 from modules.inspection.analyzer import collect_issues as _collect_issues
-                _unified_issues = _collect_issues(self.db_type, self.context)
+                _unified_issues = (self.context.get('auto_analyze') if self.context.get('_inspection_issues_finalized')
+                                   else _collect_issues(self.db_type, self.context))
             except Exception as _ce:
                 print(f"[WARN] collect_issues 统一口径失败，回退 auto_analyze: {_ce}")
                 _unified_issues = None

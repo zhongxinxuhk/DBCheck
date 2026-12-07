@@ -194,6 +194,17 @@ def docx(title, sections, description):
 
 def render_job(job, published=False):
     snapshot, request = job['snapshot'], job['request']
+    if request.get('split_runs'):
+        rendered = []
+        for selected in snapshot['result_snapshots']:
+            [run] = selected['selected_runs']
+            child = {**job, 'snapshot': selected, 'request': {
+                **request, 'run_ids': [run['id']], 'asset_ids': [run['asset_id']], 'split_runs': False,
+            }}
+            prefix = digest(canonical([run['asset_id'], run['id']]).encode())[:12]
+            rendered.extend((prefix + '_' + name, content, metadata)
+                            for name, content, metadata in render_job(child, published))
+        return rendered
     if request.get('split_sources') and len(request['asset_ids']) > 1:
         rendered = []
         for source_id in request['asset_ids']:
@@ -214,7 +225,7 @@ def render_job(job, published=False):
         units.insert(0, ('COMBINED', 'xlsx'))
     for kind, format_name in units:
         if kind == 'COMBINED':
-            title = '数据库运维综合交付报告'
+            title = '巡检结果汇编' if request.get('run_ids') else '数据库运维综合交付报告'
             names = list(dict.fromkeys(name for key in request['deliverables'] for name in DELIVERABLES[key][2]))
         else:
             title, _, names = DELIVERABLES[kind]
@@ -240,6 +251,10 @@ def render_job(job, published=False):
                        '历史映射与缺口': snapshot.get('history_notes'),
                        '本次采集状态': snapshot.get('collection_results'),
                        '内容SHA256': content_sha256, '来源清单SHA256': snapshot['source_manifest_sha256']}
+        if request.get('run_ids'):
+            description.pop('统计开始')
+            description.pop('统计结束（不含）')
+            description['巡检结果范围'] = snapshot['selected_runs']
         if request.get('history_export'):
             description.pop('统计开始')
             description.pop('统计结束（不含）')

@@ -34,6 +34,8 @@ EXTRA_LABELS = {
     'autoextensible': '自动扩展', 'sql_id': 'SQL标识', 'executions': '执行次数',
     'elapsed_time': '累计耗时（原始单位）', 'index_name': '索引名称', 'type_desc': '产品类型',
     'node': '节点', 'node_name': '节点名称', 'observed_at': '观测时间',
+    'health_score': '巡检健康评分', 'risk_count': '风险数', 'risk_level': '风险等级',
+    'template_id': '巡检模板编号', 'chapter_ids': '巡检章节编号',
 }
 
 
@@ -44,7 +46,7 @@ def label(key):
 def request_options(data, assets):
     if not isinstance(data, dict):
         raise ValueError('报告参数须为对象')
-    for flag in ('collect_first', 'split_sources'):
+    for flag in ('collect_first', 'split_sources', 'split_runs'):
         if not isinstance(data.get(flag, False), bool):
             raise ValueError('采集与拆分选项须为布尔值')
     types = data.get('deliverables', ['D09'])
@@ -70,6 +72,17 @@ def request_options(data, assets):
     if not isinstance(formats, list) or not formats or any(not isinstance(v, str) or v not in {'xlsx', 'docx'} for v in formats):
         raise ValueError('导出格式须为 xlsx 或 docx')
     run_id = str(data.get('run_id') or '')
+    selected_runs = data.get('run_ids', [])
+    if not isinstance(selected_runs, list) or any(
+            not isinstance(value, str) or not value or len(value) > 200 for value in selected_runs):
+        raise ValueError('请选择有效的巡检结果')
+    selected_runs = list(dict.fromkeys(selected_runs))
+    if len(selected_runs) > 30:
+        raise ValueError('每次最多选择 30 条巡检结果')
+    if selected_runs and (types != ['RUN'] or run_id or data.get('collect_first') or data.get('split_sources')):
+        raise ValueError('指定巡检结果时请选择巡检结果报告，并使用已有数据')
+    if data.get('split_runs') and not selected_runs:
+        raise ValueError('按结果拆分须选择至少一条巡检结果')
     if 'RUN' in types and not run_id and 'source_ids' not in data:
         raise ValueError('单次巡检导出须指定采集批次')
     selected_sheets = data.get('sheets') or []
@@ -89,7 +102,8 @@ def request_options(data, assets):
             'workflow_ids': list(dict.fromkeys(workflow_ids)),
             **({'source_ids': sorted(set(ids))} if 'source_ids' in data else {}),
             'collect_first': bool(data.get('collect_first', False)),
-            'split_sources': bool(data.get('split_sources', False))}
+            'split_sources': bool(data.get('split_sources', False)),
+            **({'run_ids': selected_runs, 'split_runs': data.get('split_runs', False)} if selected_runs else {})}
 
 
 def sources_from_context(context):
@@ -171,7 +185,9 @@ def source_matches(key, section):
 
 def build_snapshot(services, archive, actor, catalog, options):
     start, end, cutoff = map(timestamp, (options['start'], options['end'], options['cutoff']))
-    effective_cutoff = min(end - timedelta(microseconds=1), cutoff)
+    selected_runs = set(options.get('run_ids', []))
+    # Explicitly selected results may span calendar periods. The cutoff still applies.
+    effective_cutoff = cutoff if selected_runs else min(end - timedelta(microseconds=1), cutoff)
     records = services.reporting_records(actor, effective_cutoff.astimezone(timezone.utc).isoformat())
     ids = options['asset_ids']
     assets = {r['id']: r for r in records if r['kind'] == 'asset' and r['id'] in ids}
@@ -191,12 +207,21 @@ def build_snapshot(services, archive, actor, catalog, options):
                          'updated_at': observation['observed_at'], 'created_at': observation['observed_at'],
                          'payload': {'run_id': observation['id'], 'source_results': observation['source_results'],
                                      'provenance': 'inspection_snapshot', 'collected_at': observation['observed_at']}})
-    legacy_runs, legacy_notes = legacy_observations(assets, start, effective_cutoff) if getattr(
-        services, 'include_legacy_history', True) else ([], '按指定单次巡检批次导出')
+    legacy_runs, legacy_notes = legacy_observations(assets, start, effective_cutoff) if (
+        not selected_runs and getattr(services, 'include_legacy_history', True)
+    ) else ([], '按指定巡检结果导出')
     captured = {r['payload']['run_id'] for r in runs if r['payload'].get('run_id')}
     runs.extend(r for r in legacy_runs if r['payload'].get('native_task_id') not in captured)
     runs.sort(key=lambda r: timestamp(r['payload'].get('collected_at') or r['updated_at']))
-    if options['run_id']:
+    if selected_runs:
+        runs = [r for r in runs if r['payload'].get('run_id') in selected_runs]
+        if {r['payload'].get('run_id') for r in runs} != selected_runs:
+            raise ValueError('部分巡检结果不存在、晚于截止时间或不在所选数据源范围')
+        if {r['asset_id'] for r in runs} != set(ids):
+            raise ValueError('所选数据源必须与巡检结果对应')
+        # A service run may contain evidence for more than one source.
+        runs = list({(r['asset_id'], r['payload']['run_id']): r for r in runs}.values())
+    elif options['run_id']:
         runs = [r for r in runs if r['payload'].get('run_id') == options['run_id']]
         if not runs:
             raise ValueError('采集批次不存在、晚于截止时间或不在所选范围')
@@ -210,7 +235,7 @@ def build_snapshot(services, archive, actor, catalog, options):
         in_period = runs
     workflows = []
     for record in records:
-        if record['asset_id'] not in assets or record['kind'] != 'workflow':
+        if selected_runs or record['asset_id'] not in assets or record['kind'] != 'workflow':
             continue
         payload = record['payload']
         details = payload.get('details', {})
@@ -234,8 +259,11 @@ def build_snapshot(services, archive, actor, catalog, options):
         workflows = [r for r in workflows if r['id'] in selected_events or
                      r['payload'].get('details', {}).get('incident_reference') in references]
     checks = [r for r in records if r['asset_id'] in assets and r['kind'] == 'inspection'
-              and r['item_id'] in items and start <= timestamp(r['payload'].get('collected_at') or r['updated_at']) < end
-              and (not options['run_id'] or r['payload'].get('run_id') == options['run_id'])]
+              and r['item_id'] in items
+              and (r['payload'].get('run_id') in selected_runs if selected_runs else (
+                  start <= timestamp(r['payload'].get('collected_at') or r['updated_at']) < end
+                  and (not options['run_id'] or r['payload'].get('run_id') == options['run_id'])
+              ))]
     source_refs = [{'id': r['id'], 'version': r.get('version', 1), 'asset_id': r.get('asset_id') or r['id'],
                     'payload_sha256': digest(canonical(r['payload']).encode())}
                    for r in [*assets.values(), *runs, *checks, *workflows]]
@@ -257,7 +285,7 @@ def build_snapshot(services, archive, actor, catalog, options):
     }
     table_keys = {'集群节点': 'cluster_nodes', '集群参数': 'cluster_parameters', '数据库参数': 'database_parameters', '逻辑存储空间': 'tablespaces',
                   '用户账号': 'accounts', '角色成员': 'role_members', '权限明细': 'permissions', '备份策略': 'backup_policies'}
-    for name in {s for t in options['deliverables'] for s in DELIVERABLES[t][2]} | {'备份执行'}:
+    for name in ({s for t in options['deliverables'] for s in DELIVERABLES[t][2]} | {'备份执行'}) - {'巡检批次'}:
         rows = []
         for aid, asset in assets.items():
             before_count = len(rows)
@@ -271,13 +299,12 @@ def build_snapshot(services, archive, actor, catalog, options):
                 value = asset['payload'].get('tables', {}).get(table, asset['payload'].get(table))
                 for item in detail_rows(value):
                     rows.append({**base, **{label(k): v for k, v in item.items()}, '来源': '已确认台账'})
-            run = latest.get(aid)
-            found = False
-            if run:
+            source_runs = ([run for run in runs if run['asset_id'] == aid] if selected_runs
+                           else [latest[aid]] if aid in latest else [])
+            for run in source_runs:
                 for key, source in run['payload'].get('source_results', {}).items():
                     if not isinstance(source, dict) or not source_matches(key, name):
                         continue
-                    found = True
                     common = {**business_row(asset, run), '观测时间': source.get('collected_at') or run['updated_at'],
                               '来源查询': key, '采集范围': source.get('scope', '未声明'),
                               '状态': '部分采集' if source.get('truncated') else STATUS.get(source.get('status'), source.get('status')),
@@ -307,7 +334,7 @@ def build_snapshot(services, archive, actor, catalog, options):
     put('健康检查项', check_rows)
     put('专项巡检', [r for r in check_rows if r['检查域'] in {'file_integrity', 'statistics', 'growth', 'file_status', 'deep_logs'}])
     daily = []
-    for aid, asset in assets.items():
+    for aid, asset in (assets.items() if not selected_runs else []):
         day = start.astimezone(TZ).date()
         active_from = asset['payload'].get('service_start_date') or asset['payload'].get('online_date')
         if active_from:
@@ -396,6 +423,12 @@ def build_snapshot(services, archive, actor, catalog, options):
     native_issues = [{**business_row(assets[r['asset_id']], r), **v, '来源': '巡检智能分析', '根因确认': '待分析'}
                      for r in in_period for v in r['payload'].get('source_results', {}).get('inspection_issues', {}).get('rows', [])]
     sheets['风险清单'].extend(native_issues)
+    put('巡检批次', [
+        {**business_row(assets[r['asset_id']], r),
+         **{label(k): v for k, v in summary.items()}}
+        for r in runs
+        for summary in r['payload'].get('source_results', {}).get('inspection_summary', {}).get('rows') or [{}]
+    ])
     put('遗留问题', [r for r in issues if r['原始状态'] != 'closed'])
     put('验证记录', [r for r in grouped['maintenance'] if r['验证证据']])
     # Preserve each sample rather than summing cumulative counters or averaging percentiles.
@@ -518,6 +551,15 @@ def build_snapshot(services, archive, actor, catalog, options):
         'uncollected_days': sum(r['资产编号'] == identity and not r['样本数'] for r in daily),
         'workflows': sum(r['asset_id'] == identity for r in workflows),
         'open_issues': sum(r['资产编号'] == identity for r in sheets['遗留问题'])} for identity in assets}
+    if selected_runs:
+        snapshot['selected_runs'] = [
+            {'id': r['payload']['run_id'], 'asset_id': r['asset_id'],
+             'observed_at': r['payload'].get('collected_at') or r['updated_at']}
+            for r in runs
+        ]
+        observed_times = [timestamp(r['observed_at']) for r in snapshot['selected_runs']]
+        snapshot['start'] = min(observed_times).isoformat()
+        snapshot['end'] = (max(observed_times) + timedelta(microseconds=1)).isoformat()
     return redact_owner_tables(snapshot)
 
 

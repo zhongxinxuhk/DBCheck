@@ -147,7 +147,16 @@ def delivery_jobs():
         raise ValueError('该文件对应固定的原巡检报告，请在数据库巡检历史中重新导出')
     services = sources_for(identity)
     options = request_options(data, services.list(identity, 'asset'))
-    snapshot = build_snapshot(services, database, identity, report_catalog(identity), options)
+    catalog = report_catalog(identity)
+    snapshot = build_snapshot(services, database, identity, catalog, options)
+    if options.get('split_runs'):
+        snapshot['result_snapshots'] = [
+            build_snapshot(services, database, identity, catalog, {
+                **options, 'run_ids': [run['id']], 'asset_ids': [run['asset_id']], 'source_ids': [run['asset_id']],
+                'split_runs': False,
+            })
+            for run in snapshot['selected_runs']
+        ]
     job = database.create(identity, options, snapshot, previous_id=data.get('previous_id'), reason=str(data.get('reason') or ''))
     submit(job, identity)
     return jsonify(ok=True, job=summary(database.get(identity, job['id']))), 202
