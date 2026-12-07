@@ -115,11 +115,22 @@
   }
   const checked = (container) =>
     [...container.querySelectorAll("input:checked")].map((i) => i.value);
+  function selectedDeliverables() {
+    if (!checked($("runs")).length) return checked($("deliverables"));
+    if (!$("attach-monitor").checked) return ["RUN"];
+    return ["RUN", $("period").value === "week" ? "D08" : "D09"];
+  }
+  function updatePeriodVisibility() {
+    const choice = $("combination").value;
+    const hide = choice === "register" || (choice === "run" && !$("attach-monitor").checked);
+    $("period").closest("label").hidden = hide;
+    $("date").closest("label").hidden = hide;
+  }
   function sheets() {
     const names = [
       ...new Set(
         state.catalog
-          .filter((v) => checked($("deliverables")).includes(v.id))
+          .filter((v) => selectedDeliverables().includes(v.id))
           .flatMap((v) => v.sheets),
       ),
     ];
@@ -131,8 +142,7 @@
   }
   function combination() {
     const choice = $("combination").value;
-    $("period").closest("label").hidden = ["run", "register"].includes(choice);
-    $("date").closest("label").hidden = ["run", "register"].includes(choice);
+    updatePeriodVisibility();
     $("monitor-hint").hidden = choice !== "monitor";
     $("run-scope").hidden = choice === "monitor";
     if (choice === "monitor") {
@@ -179,7 +189,7 @@
         : checked($("assets")),
       split_sources: !explicit && $("split-sources").checked,
       ...(!explicit ? {} : { run_ids: runIds, split_runs: $("split-runs").checked }),
-      deliverables: explicit ? ["RUN"] : checked($("deliverables")),
+      deliverables: selectedDeliverables(),
       period: $("period").value,
       date: $("date").value,
       cutoff: state.cutoffEdited
@@ -382,8 +392,14 @@
     if (checked($("runs")).length && $("combination").value !== "run") renderResults([]);
     combination();
   };
+  $("attach-monitor").onchange = () => {
+    updateResultSelection();
+    sheets();
+  };
   $("period").onchange = () => {
-    if ($("combination").value !== "monitor" && !checked($("runs")).length) {
+    if (checked($("runs")).length) {
+      sheets();
+    } else if ($("combination").value !== "monitor") {
       $("combination").value = $("period").value;
       combination();
     }
@@ -687,10 +703,15 @@
     const ids = checked($("runs"));
     $("run-count").textContent = "已选 " + ids.length;
     $("period-scope").hidden = ids.length > 0 || Boolean(state.batchResults);
-    $("split-runs").disabled = ids.length === 0;
+    $("attach-monitor-label").hidden = ids.length === 0;
+    if (!ids.length) $("attach-monitor").checked = false;
+    const splitAllowed = ids.length > 0 && !$("attach-monitor").checked;
+    $("split-runs").disabled = !splitAllowed;
+    if (!splitAllowed) $("split-runs").checked = false;
     $("split-sources").disabled = ids.length > 0;
+    updatePeriodVisibility();
     if (!ids.length) {
-      $("split-runs").checked = false;
+      sheets();
       return;
     }
     const sources = new Set(state.observations.filter((record) => ids.includes(record.id)).map((record) => record.asset_id));

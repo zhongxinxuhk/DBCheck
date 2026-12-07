@@ -304,6 +304,7 @@ class TaskRunner:
                 name=task["name"],
                 request_key=f'work-task-{task["id"]}-run-{run_id}',
             )
+            spec.setdefault("result_only", True)
             run = submit_batch(principal, spec)
             service = resources()[1]
             result_only = run["payload"].get("result_only", False)

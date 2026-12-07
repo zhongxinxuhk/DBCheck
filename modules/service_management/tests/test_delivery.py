@@ -530,34 +530,43 @@ class DeliveryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             records.save_event(OWNER,{'source_id':'native','key':'incident_lifecycle','state':'verified','details':{}})
 
-    def test_collect_then_generate_reuses_batch_runner(self):
-        from modules.service_management.report_sources import sources_for
-        app=Flask(__name__)
-        principal=Principal(id=11,tenant_id=1,roles=['operator'])
+    def test_report_api_rejects_collection_and_old_queued_reports_render_saved_snapshot(self):
+        from modules.service_management.delivery_routes import generate
+        from modules.service_management.report_sources import report_catalog, sources_for
+
+        app = Flask(__name__)
+        principal = Principal(id=11, tenant_id=1, roles=['operator'])
         app.config.update(SERVICE_STORE=self.services, REPORT_INVENTORY=InventoryFixture(),
                           REPORT_VISIBLE_IDS=lambda _: ['native'], DELIVERY_SYNC=True,
                           DELIVERY_PRINCIPAL_RESOLVER=lambda _: principal)
+
         @app.before_request
-        def identity(): g.security_principal=principal
+        def identity():
+            g.security_principal = principal
+
         app.register_blueprint(bp)
-        class Batch:
-            def __init__(batch):
-                batch.store=batch
-                batch.value={'id':'fixture-batch','payload':{'members':[{'instance_id':'native','status':'done'}]}}
-            def create(batch,*args): return batch.value,True
-            def get(batch,*args): return batch.value
-            def run(batch,run):
-                DeliveryStore(sources_for(OWNER)).observe(OWNER,'native',{'instance':{'status':'collected','rows':[{'status':'OPEN'}]}})
-        batch=Batch()
-        with patch('modules.operations.routes.prepare_batch',return_value=({},[])) as prepared, \
-             patch('modules.operations.routes.resources',return_value=(None,batch,None)):
-            response=app.test_client().post('/api/report-center/jobs',json={
-                'source_ids':['native'],'deliverables':['RUN'],'collect_first':True})
-        self.assertEqual(response.status_code,202,response.json)
-        self.assertEqual(response.json['job']['state'],'published',response.json['job'].get('error'))
-        self.assertEqual(response.json['job']['coverage']['runs'],1)
-        self.assertEqual(response.json['job']['inspection_run_id'],'fixture-batch')
-        self.assertEqual(prepared.call_count,1)
+        payload = {'source_ids': ['native'], 'deliverables': ['RUN']}
+        client = app.test_client()
+        with patch('modules.operations.routes.prepare_batch') as prepared:
+            for route in ('/api/report-center/jobs', '/api/services/deliverables/jobs',
+                          '/api/report-center/preview'):
+                response = client.post(route, json={**payload, 'collect_first': True})
+                self.assertEqual(response.status_code, 400, response.json)
+                self.assertIn('仅使用已保存结果', response.json['error'])
+            self.assertFalse(client.get('/api/report-center/jobs').json['jobs'])
+            with app.app_context():
+                sources = sources_for(OWNER)
+                archive = DeliveryStore(sources)
+                archive.observe(OWNER, 'native', {'instance': {'status': 'collected', 'rows': [{'status': 'OPEN'}]}})
+                options = request_options(payload, sources.list(OWNER, 'asset'))
+                snapshot = build_snapshot(sources, archive, OWNER, report_catalog(OWNER), options)
+                old = archive.create(OWNER, {**options, 'collect_first': True}, snapshot)
+            generate(app, OWNER, old['id'])
+            prepared.assert_not_called()
+        with app.app_context():
+            job = DeliveryStore(sources_for(OWNER)).get(OWNER, old['id'])
+        self.assertEqual(job['state'], 'published', job['error'])
+        self.assertEqual(job['snapshot']['coverage']['runs'], 1)
 
     def test_inventory_review_is_bound_to_its_source_version(self):
         from modules.service_management.report_sources import ReportSources, report_catalog

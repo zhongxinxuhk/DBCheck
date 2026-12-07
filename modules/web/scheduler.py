@@ -538,9 +538,14 @@ def _on_watchdog_timeout(job_id, db_type, state, guard, handle, gate):
 
 
 def _inspection_job_options(config):
-    return {key: config[key] for key in
-            ('template_id', 'owner_user_id', 'owner_tenant_id', 'result_only')
-            if config.get(key) is not None}
+    options = {key: config[key] for key in
+               ('template_id', 'owner_user_id', 'owner_tenant_id', 'result_only')
+               if config.get(key) is not None}
+    if ((config.get('db_info') or {}).get('datasource_id')
+            and options.get('owner_user_id') is not None
+            and options.get('owner_tenant_id') is not None):
+        options.setdefault('result_only', True)
+    return options
 
 
 def _resolve_inspection_source(db_info, job_options=None):
@@ -1315,10 +1320,9 @@ class SchedulerManager:
         # 密码未修改时沿用旧值（数据源模式无 password 字段，不受影响）
         old_db = old.get('db_info', {}) or {}
         new_db = dict(cfg.get('db_info', {}) or {})
-        if ('result_only' not in cfg and new_db.get('datasource_id')
-                and old_db.get('datasource_id') == new_db['datasource_id']
-                and old.get('result_only') is True):
-            cfg['result_only'] = True
+        if ('result_only' not in cfg and 'result_only' in old
+                and new_db.get('datasource_id') and old_db.get('datasource_id') == new_db['datasource_id']):
+            cfg['result_only'] = old['result_only']
         new_pwd = new_db.get('password')
         if (not new_db.get('datasource_id') and (not new_pwd or new_pwd == '***')
                 and old_db.get('password')):
@@ -1364,6 +1368,8 @@ class SchedulerManager:
         result = []
         for job_cfg in jobs:
             job_cfg = dict(job_cfg)  # 拷贝
+            if _inspection_job_options(job_cfg).get('result_only'):
+                job_cfg['result_only'] = True
             scheduled = scheduled_jobs.get(job_cfg['id'])
             job_cfg['running'] = scheduled is not None
             next_run = getattr(scheduled, 'next_run_time', None)

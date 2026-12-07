@@ -26,6 +26,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
           <button id="rc-run-clear" type="button">清空所选结果</button>
           <div id="rc-runs" class="rc-checklist"></div>
           <label class="inline"><input id="rc-split-runs" type="checkbox" disabled>每条结果单独导出</label>
+          <label class="inline" id="rc-attach-monitor-label" hidden><input id="rc-attach-monitor" type="checkbox">同时附上所选数据源的周期监控</label>
         </fieldset>
         <div class="rc-columns" id="rc-period-scope">
           <fieldset><legend>选择数据源 <span id="rc-selected-count">已选 0</span></legend><input id="rc-asset-filter" type="search" placeholder="按数据源、系统、项目或库型筛选" aria-label="筛选数据源"><div class="rc-actions"><button id="rc-select-visible" type="button">选择筛选结果</button><button id="rc-clear" type="button">清空</button><button id="rc-expand-cluster" type="button">选择集群成员</button></div><select id="rc-cluster" aria-label="选择集群"><option value="">选择集群</option></select><div id="rc-assets" class="rc-checklist"></div></fieldset>

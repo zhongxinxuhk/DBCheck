@@ -4609,7 +4609,7 @@ def _run_server_inspect_task(task_id, ssh_info):
         if host_type == 'local':
             _emit('log', {'msg': f"[{_ts()}] 🖥️ 开始本机巡检..."})
             try:
-                from modules.server.inspect import run_local_inspection, generate_server_report
+                from modules.server.inspect import run_local_inspection
                 _emit('log', {'msg': f"[{_ts()}] 📡 正在采集本机系统信息..."})
                 result = run_local_inspection()
             except Exception as e:
@@ -4622,7 +4622,7 @@ def _run_server_inspect_task(task_id, ssh_info):
             _emit('log', {'msg': f"[{_ts()}] 🖥️ 开始服务器巡检: {ssh_info['ssh_host']}:{ssh_info['ssh_port']}"})
 
             try:
-                from modules.server.inspect import run_server_inspection, generate_server_report
+                from modules.server.inspect import run_server_inspection
 
                 _emit('log', {'msg': f"[{_ts()}] 🔗 正在建立 SSH 连接..."})
                 result = run_server_inspection(
@@ -4670,35 +4670,16 @@ def _run_server_inspect_task(task_id, ssh_info):
         if services:
             _emit('log', {'msg': f"[{_ts()}] 🔧 服务状态: {running_count} 运行中, {stopped_count} 已停止"})
 
-        _emit('log', {'msg': f"[{_ts()}] 📄 正在生成巡检报告..."})
-        ok, report_path = generate_server_report(result)
-
-        if ok:
-            _emit('log', {'msg': f"[{_ts()}] [OK] 报告已生成: {os.path.basename(report_path)}"})
-        else:
-            _emit('log', {'msg': f"[{_ts()}] [WARN] 报告生成失败: {report_path}"})
-            report_path = None
-
-        # 保存巡检历史
-        try:
-            from modules.server.inspect import save_server_inspection
-            host = result.get('host', 'localhost') if ssh_info.get('host_type') == 'local' else ssh_info.get('ssh_host', 'unknown')
-            port = 0 if ssh_info.get('host_type') == 'local' else ssh_info.get('ssh_port', 22)
-            save_server_inspection(
-                host=host,
-                port=port,
-                result=result,
-                report_path=report_path or '',
-            )
-            _emit('log', {'msg': f"[{_ts()}] 💾 巡检历史已保存"})
-        except Exception as e:
-            _emit('log', {'msg': f"[{_ts()}] [WARN] 历史保存失败: {e}"})
+        from modules.server.inspect import save_server_inspection
+        host = result.get('host', 'localhost') if host_type == 'local' else ssh_info['ssh_host']
+        port = 0 if host_type == 'local' else ssh_info['ssh_port']
+        record_id = save_server_inspection(host=host, port=port, result=result)
+        _emit('log', {'msg': f"[{_ts()}] 💾 巡检结果已保存，可从巡检历史按需导出"})
 
         if task:
-            task['status'] = 'done'
             task['result'] = result
-            task['report_file'] = report_path
-            task['report_name'] = os.path.basename(report_path) if report_path else ''
+            task['server_result_id'] = record_id
+            task['status'] = 'done'
 
     except Exception as e:
         import traceback
@@ -4735,6 +4716,36 @@ def api_server_inspection_detail(record_id):
         return jsonify({'ok': True, 'record': record})
     except Exception as e:
         return jsonify({'ok': False, 'msg': str(e)})
+
+
+@app.route('/api/server_inspect_history/<int:record_id>/export', methods=['POST'])
+def api_export_server_inspection(record_id):
+    """Render a Word file from saved host evidence."""
+    from tempfile import TemporaryDirectory
+    from docx import Document
+    from modules.server.inspect import generate_server_report, get_server_inspection_detail
+    from modules.service_management.report import sanitize_document
+
+    principal = g.security_principal
+    if not (principal.is_admin and principal.tenant_id == 1):
+        return jsonify(ok=False, error='服务器巡检报告仅安装租户管理员可导出'), 403
+    record = get_server_inspection_detail(record_id)
+    if not record or not record.get('result'):
+        return jsonify(ok=False, error='服务器巡检结果不存在'), 404
+    try:
+        content = io.BytesIO()
+        with TemporaryDirectory(prefix='dbpulse-server-report-') as directory:
+            ok, path = generate_server_report(record['result'], output_dir=directory)
+            if not ok:
+                raise RuntimeError(path)
+            sanitize_document(Document(path)).save(content)
+        content.seek(0)
+        return send_file(content,
+                         mimetype='application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+                         as_attachment=True, download_name=f'服务器巡检报告_{record_id}.docx')
+    except Exception:
+        app.logger.exception('服务器巡检报告导出失败，记录编号 %s', record_id)
+        return jsonify(ok=False, error='生成服务器巡检报告失败，请重试'), 500
 
 
 @app.route('/api/server_inspect_history/<int:record_id>', methods=['DELETE'])
@@ -4914,6 +4925,8 @@ def api_task_status(task_id):
     }
     if isinstance(result, dict):
         resp.update(result)
+    if task.get('server_result_id'):
+        resp['server_result_id'] = task['server_result_id']
     return jsonify(resp)
 
 

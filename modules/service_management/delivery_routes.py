@@ -58,22 +58,6 @@ def generate(app, identity, job_id):
             if not database.claim(identity, job_id):
                 return
             job = database.get(identity, job_id)
-            if job['request'].get('collect_first'):
-                sources = sources_for(identity)
-                from modules.operations.routes import prepare_batch, resources
-                spec, members = prepare_batch(sources.principal, {'instance_ids': job['request']['source_ids'],
-                    'name': '报告前巡检', 'concurrency': 2})
-                service = resources()[1]
-                run, _ = service.store.create(sources.principal, 'report-' + job_id, spec, members)
-                database.collection_run(identity, job_id, run['id'])
-                service.run(run)
-                options = {**job['request'], 'cutoff': datetime.now(timezone.utc).isoformat()}
-                snapshot = build_snapshot(sources, database, identity, report_catalog(identity), options)
-                completed = service.store.get(run['id'])
-                snapshot['collection_results'] = [{key: member.get(key) for key in
-                    ('instance_id', 'name', 'status', 'error')} for member in completed['payload']['members']]
-                snapshot['coverage']['failed_sources'] = sum(member['status'] != 'done' for member in completed['payload']['members'])
-                job = database.refresh_snapshot(identity, job_id, options, snapshot)
             automatic = 'source_ids' in job['request']
             rendered = render_job(job, published=automatic)
             identity = resolve_actor(app, identity)
@@ -324,7 +308,6 @@ def delivery_observations():
 
 
 @bp.route('/api/services/deliverables/assets/<asset_id>/collect', methods=['POST'])
-@bp.route('/api/report-center/sources/<asset_id>/collect', methods=['POST'])
 def collect_register(asset_id):
     identity = actor()
     return jsonify(ok=True, **collect_source(identity, asset_id))

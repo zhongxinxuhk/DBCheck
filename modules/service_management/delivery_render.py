@@ -225,7 +225,7 @@ def render_job(job, published=False):
         units.insert(0, ('COMBINED', 'xlsx'))
     for kind, format_name in units:
         if kind == 'COMBINED':
-            title = '巡检结果汇编' if request.get('run_ids') else '数据库运维综合交付报告'
+            title = '巡检结果汇编' if request.get('run_ids') and request['deliverables'] == ['RUN'] else '数据库运维综合交付报告'
             names = list(dict.fromkeys(name for key in request['deliverables'] for name in DELIVERABLES[key][2]))
         else:
             title, _, names = DELIVERABLES[kind]

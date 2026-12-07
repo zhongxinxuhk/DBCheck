@@ -28116,7 +28116,7 @@ async function deleteBackupHistory(recordId) {
   // ─── Server Inspection ──────────────────────────────
   let _si_task_id = null;
   let _si_socket = null;
-  let _si_report_file = '';
+  let _si_result_id = null;
 
   function toggleSiAuth() {
     const auth = document.getElementById('si-ssh-auth').value;
@@ -28252,7 +28252,8 @@ async function deleteBackupHistory(recordId) {
         return;
       }
       _si_task_id = data.task_id;
-      _si_report_file = '';
+      _si_result_id = null;
+      document.getElementById('si-report-wrap').style.display = 'none';
       pollServerInspect();
     } catch(e) {
       toastError('请求失败: ' + e.message);
@@ -28280,8 +28281,8 @@ async function deleteBackupHistory(recordId) {
           if (data.result) {
             renderServerResult(data.result);
           }
-          if (data.report_file) {
-            _si_report_file = data.report_file;
+          if (data.server_result_id) {
+            _si_result_id = data.server_result_id;
             document.getElementById('si-report-wrap').style.display = 'flex';
           }
           return;
@@ -28437,9 +28438,22 @@ async function deleteBackupHistory(recordId) {
     window._si_last_result = r;
   }
 
-  function downloadServerReport() {
-    if (_si_task_id) {
-      window.open('/api/download/' + _si_task_id, '_blank');
+  async function downloadServerReport(recordId = _si_result_id) {
+    if (!recordId) return;
+    try {
+      const response = await fetch('/api/server_inspect_history/' + encodeURIComponent(recordId) + '/export', {method: 'POST'});
+      if (!response.ok) {
+        const data = await response.json();
+        throw new Error(data.error || '导出失败');
+      }
+      const url = URL.createObjectURL(await response.blob());
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = '服务器巡检报告_' + recordId + '.docx';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (error) {
+      toastError(error.message);
     }
   }
 
@@ -28614,10 +28628,14 @@ async function deleteBackupHistory(recordId) {
 
       // 报告下载 & 分享
       const reportWrap = document.getElementById('sh-report-wrap');
-      if (record.report_path) {
+      if (record.report_path || record.result) {
         reportWrap.style.display = 'flex';
         document.getElementById('sh-download-btn').onclick = function() {
-          window.open('/api/download_file?name=' + encodeURIComponent(record.report_path.split(/[\\/]/).pop()), '_blank');
+          if (record.report_path) {
+            window.open('/api/download_file?name=' + encodeURIComponent(record.report_path.split(/[\\/]/).pop()), '_blank');
+          } else {
+            downloadServerReport(record.id);
+          }
         };
         document.getElementById('sh-share-btn').onclick = function() {
           shareResultDirect(result);
