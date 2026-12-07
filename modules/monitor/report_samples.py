@@ -33,6 +33,10 @@ LATENCY_SOURCE = {
     'db_connect': '数据库连接', 'oceanbase_rpc': 'OceanBase RPC',
 }
 HOST_SOURCES = {'local', 'ebpf', 'psutil', 'shell', 'unavailable'}
+ARCHIVE_INTERVAL_MINUTES = 15
+ARCHIVE_DAYS = 93
+_BUCKET_SECONDS = ARCHIVE_INTERVAL_MINUTES * 60
+
 SKIPPED = {'cooldown': '冷却跳过', 'deferred': '额度不足跳过', 'unavailable': '采集未执行'}
 
 
@@ -71,6 +75,40 @@ def _row(observed, raw):
     }
 
 
+def init_report_archive(db):
+    db.execute("""
+        CREATE TABLE IF NOT EXISTS report_monitor_samples (
+            instance_id TEXT NOT NULL,
+            bucket INTEGER NOT NULL,
+            observed_at TEXT NOT NULL,
+            payload TEXT NOT NULL,
+            PRIMARY KEY (instance_id, bucket)
+        )
+    """)
+
+
+def archive_sample(db, instance_id, stamp, snapshot):
+    try:
+        observed = datetime.fromisoformat(stamp).astimezone(timezone.utc)
+        row = _row(observed, snapshot)
+    except (TypeError, ValueError, OverflowError):
+        return
+    bucket = int(observed.timestamp()) // _BUCKET_SECONDS
+    db.execute("""
+        INSERT INTO report_monitor_samples(instance_id, bucket, observed_at, payload)
+        VALUES (?, ?, ?, ?)
+        ON CONFLICT (instance_id, bucket) DO UPDATE
+            SET observed_at=excluded.observed_at, payload=excluded.payload
+            WHERE excluded.observed_at < report_monitor_samples.observed_at
+    """, (instance_id, bucket, row['观测时间'], json.dumps(row, ensure_ascii=False)))
+    db.execute("""
+        DELETE FROM report_monitor_samples
+        WHERE instance_id=? AND bucket < (
+            SELECT max(bucket) - ? + 1 FROM report_monitor_samples WHERE instance_id=?
+        )
+    """, (instance_id, ARCHIVE_DAYS * 86400 // _BUCKET_SECONDS, instance_id))
+
+
 def stored_samples(source_ids, start, cutoff):
     """Return one filtered sequence per authorized source and a readable store status."""
     target = metrics_database()
@@ -89,6 +127,11 @@ def stored_samples(source_ids, start, cutoff):
             return {}, '暂无监控采集记录'
         with db:
             db.execute('BEGIN')
+            has_archive = db.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='report_monitor_samples'"
+            ).fetchone()
+            reporting_buckets = (int(start.timestamp()) // _BUCKET_SECONDS,
+                                 int(cutoff.timestamp()) // _BUCKET_SECONDS)
             for source_id in source_ids:
                 samples = []
                 for stamp, encoded in db.execute(
@@ -105,5 +148,20 @@ def stored_samples(source_ids, start, cutoff):
                         samples.append(_row(observed, payload))
                     except (AttributeError, TypeError, ValueError, OverflowError):
                         damaged = True
+                if has_archive:
+                    raw_first = min((r['观测时间'] for r in samples), default=None)
+                    for stamp, encoded in db.execute(
+                        'SELECT observed_at, payload FROM report_monitor_samples '
+                        'WHERE instance_id=? AND bucket BETWEEN ? AND ? ORDER BY bucket',
+                        (source_id, *reporting_buckets),
+                    ):
+                        try:
+                            observed = datetime.fromisoformat(stamp)
+                            if not start <= observed <= cutoff or (raw_first and stamp >= raw_first):
+                                continue
+                            row = json.loads(encoded)
+                            samples.append({**row, '采样间隔（分钟）': ARCHIVE_INTERVAL_MINUTES})
+                        except (TypeError, ValueError):
+                            damaged = True
                 by_source[source_id] = sorted(samples, key=lambda row: row['观测时间'])
     return by_source, '部分监控记录无法读取' if damaged else ''

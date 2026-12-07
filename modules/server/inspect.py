@@ -16,6 +16,7 @@ server_inspect.py — 独立服务器巡检模块
 
 from modules.core.paths import PROJECT_ROOT
 import os
+import re
 import json
 import platform
 from modules.core import paths
@@ -1360,7 +1361,7 @@ def generate_server_report(info, output_dir=None):
                 t.rows[ri].cells[3].text = str(c.get('ports') or '')
 
     # ── 保存 ──
-    hostname = info.get('hostname', 'unknown').replace(' ', '_')
+    hostname = re.sub(r'[^\w.-]', '_', str(info.get('hostname') or 'unknown'))[:80]
     ts = datetime.now().strftime('%Y%m%d_%H%M%S')
     filename = f'服务器巡检_{hostname}_{ts}.docx'
     filepath = os.path.join(output_dir, filename)

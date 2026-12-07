@@ -53,6 +53,8 @@ def request_options(data, assets):
     for flag in ('collect_first', 'split_sources', 'split_runs'):
         if not isinstance(data.get(flag, False), bool):
             raise ValueError('采集与拆分选项须为布尔值')
+    if data.get('collect_first'):
+        raise ValueError('报告仅使用已保存结果，请从巡检入口单独执行采集')
     types = data.get('deliverables', ['D09'])
     if not isinstance(types, list) or not types or len(types) > len(DELIVERABLES) or any(not isinstance(t, str) or t not in DELIVERABLES for t in types):
         raise ValueError('交付物类型无效')
@@ -83,8 +85,11 @@ def request_options(data, assets):
     selected_runs = list(dict.fromkeys(selected_runs))
     if len(selected_runs) > 30:
         raise ValueError('每次最多选择 30 条巡检结果')
-    if selected_runs and (types != ['RUN'] or run_id or data.get('collect_first') or data.get('split_sources')):
-        raise ValueError('指定巡检结果时请选择巡检结果报告，并使用已有数据')
+    if selected_runs and ('RUN' not in types or set(types) - {'RUN', 'D08', 'D09'}
+                          or run_id or data.get('split_sources')):
+        raise ValueError('指定巡检结果时可同时选择日、月运行监控报告')
+    if selected_runs and len(types) > 1 and data.get('split_runs'):
+        raise ValueError('附带周期监控时请合并所选结果导出')
     if data.get('split_runs') and not selected_runs:
         raise ValueError('按结果拆分须选择至少一条巡检结果')
     if 'RUN' in types and not run_id and 'source_ids' not in data:
@@ -105,7 +110,7 @@ def request_options(data, assets):
             'run_id': run_id, 'sheets': selected_sheets, 'layout': data.get('layout', 'separate'),
             'workflow_ids': list(dict.fromkeys(workflow_ids)),
             **({'source_ids': sorted(set(ids))} if 'source_ids' in data else {}),
-            'collect_first': bool(data.get('collect_first', False)),
+            'collect_first': False,
             'split_sources': bool(data.get('split_sources', False)),
             **({'run_ids': selected_runs, 'split_runs': data.get('split_runs', False)} if selected_runs else {})}
 
@@ -235,7 +240,7 @@ def build_snapshot(services, archive, actor, catalog, options):
     for run in runs:
         latest[run['asset_id']] = run
     in_period = [r for r in runs if start <= timestamp(r['payload'].get('collected_at') or r['updated_at']) < end]
-    if options['deliverables'] == ['RUN']:
+    if selected_runs or options['deliverables'] == ['RUN']:
         in_period = runs
     workflows = []
     for record in records:
@@ -341,14 +346,15 @@ def build_snapshot(services, archive, actor, catalog, options):
         sheet for key in options['deliverables'] for sheet in DELIVERABLES[key][2]
     }
     include_monitor = bool('source_ids' in options and MONITOR_SHEETS.intersection(requested_sheets)
-                           and not options['run_id'] and not selected_runs)
+                           and not options['run_id'])
+    monitor_cutoff = min(end - timedelta(microseconds=1), cutoff)
     monitor = {}
     monitor_note = ''
     monitor_details = []
     if include_monitor:
         from modules.monitor.report_samples import stored_samples
 
-        monitor, monitor_note = stored_samples(ids, start, effective_cutoff)
+        monitor, monitor_note = stored_samples(ids, start, monitor_cutoff)
         monitor_details = nlargest(MONITOR_DETAIL_LIMIT,
             ((aid, row) for aid in monitor for row in monitor[aid]),
             key=lambda item: (item[1]['观测时间'], item[0]))
@@ -372,7 +378,7 @@ def build_snapshot(services, archive, actor, catalog, options):
 
     daily = []
     summaries = []
-    for aid, asset in (assets.items() if not selected_runs else []):
+    for aid, asset in (assets.items() if include_monitor or not selected_runs else []):
         samples_by_day = defaultdict(list)
         for row in monitor.get(aid, []):
             day = timestamp(row['观测时间']).astimezone(TZ).date()
@@ -381,7 +387,7 @@ def build_snapshot(services, archive, actor, catalog, options):
         active_from = asset['payload'].get('service_start_date') or asset['payload'].get('online_date')
         if active_from:
             day = max(day, datetime.fromisoformat(str(active_from)).date())
-        last = effective_cutoff.astimezone(TZ).date()
+        last = monitor_cutoff.astimezone(TZ).date()
         if asset['payload'].get('offline_date'):
             last = min(last, datetime.fromisoformat(asset['payload']['offline_date']).date() - timedelta(days=1))
         days = []
@@ -412,7 +418,7 @@ def build_snapshot(services, archive, actor, catalog, options):
                             '探测成功数': sum(r['探测成功数'] for r in days),
                             '探测失败数': sum(r['探测失败数'] for r in days),
                             '探测未判定数': sum(r['探测未判定数'] for r in days),
-                            '说明': '按已保存的探测样本统计，缺口可能来自留存限制或采集间隔。' + monitor_note})
+                            '说明': '按留存的探测样本统计。近期使用原始样本，较早时段每 15 分钟保留一条，最长留存 93 天。' + monitor_note})
         summaries.append(summary)
     put('日运行监控', daily)
     for name in ['月运行汇总', '年度运行概况', '季度运行概况']:
@@ -631,9 +637,10 @@ def build_snapshot(services, archive, actor, catalog, options):
              'observed_at': r['payload'].get('collected_at') or r['updated_at']}
             for r in runs
         ]
-        observed_times = [timestamp(r['observed_at']) for r in snapshot['selected_runs']]
-        snapshot['start'] = min(observed_times).isoformat()
-        snapshot['end'] = (max(observed_times) + timedelta(microseconds=1)).isoformat()
+        if options['deliverables'] == ['RUN']:
+            observed_times = [timestamp(r['observed_at']) for r in snapshot['selected_runs']]
+            snapshot['start'] = min(observed_times).isoformat()
+            snapshot['end'] = (max(observed_times) + timedelta(microseconds=1)).isoformat()
     return redact_owner_tables(snapshot)
 
 

@@ -26,6 +26,15 @@ from modules.inspection import sql_safety as safety
 
 
 class NativeScheduledInspectionTest(unittest.TestCase):
+    def test_owned_saved_source_defaults_to_archiving(self):
+        from modules.web.scheduler import _inspection_job_options
+
+        config = {'owner_user_id': 1, 'owner_tenant_id': 2,
+                  'db_info': {'datasource_id': 'saved'}}
+        self.assertTrue(_inspection_job_options(config)['result_only'])
+        self.assertFalse(_inspection_job_options(dict(config, result_only=False))['result_only'])
+        self.assertNotIn('result_only', _inspection_job_options({'db_info': config['db_info']}))
+
     def test_worker_requires_matching_archived_result(self):
         import io
         import json
@@ -157,7 +166,7 @@ class ScheduledInspectionTest(unittest.TestCase):
             task_type="batch_inspection",
             workflow_id="",
             instance_id="",
-            batch_spec=dict(instance_ids=ids, concurrency=1),
+            batch_spec=dict(instance_ids=ids, concurrency=1, result_only=False),
             cron="* * * * *",
             schedule_enabled=True,
         )
@@ -200,7 +209,7 @@ class ScheduledInspectionTest(unittest.TestCase):
 
     def test_result_only_work_task_keeps_result_link_and_omits_report(self):
         source = self.f.create()
-        response = self.create([], batch_spec={"instance_ids": [source["id"]], "result_only": True})
+        response = self.create([], batch_spec={"instance_ids": [source["id"]]})
         self.assertEqual(response.status_code, 200, response.get_json())
         task = response.get_json()["task"]
         with patch.object(self.f.service, "ensure_report", side_effect=AssertionError("report rendered")) as render:

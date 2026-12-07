@@ -243,9 +243,12 @@ class MetricsStore:
                     UNIQUE(instance_id, ts)
                 )
             """)
+            from modules.monitor.report_samples import init_report_archive
+            init_report_archive(conn)
             conn.commit()
 
     def save_snapshot(self, instance_id: str, ts: str, snapshot: dict):
+        from modules.monitor.report_samples import archive_sample
         with self.lock, sqlite3.connect(self.db_path) as conn:
             conn.execute(
                 "INSERT OR REPLACE INTO metrics_snapshot(instance_id, ts, payload) VALUES(?,?,?)",
@@ -259,6 +262,7 @@ class MetricsStore:
                     WHERE instance_id = ? ORDER BY ts DESC LIMIT ?
                 )
             """, (instance_id, instance_id, self.max_points))
+            archive_sample(conn, instance_id, ts, snapshot)
             conn.commit()
 
     def get_latest(self, instance_id: str) -> dict:
@@ -1804,7 +1808,7 @@ class MetricsCollector:
             # 早期误用 mask_password=False，密文被原样传给 oracledb / Oracle JDBC 等驱动，
             # 表现为 ORA-01005: null password given / ORA-28000: account is locked，
             # 并因连续失败触发断路器，导致前端实时监控数据源下拉框为空。
-            raw_instances = im.get_all_instances_decrypted()
+            raw_instances = [inst for inst in im.get_all_instances_decrypted() if inst.get('enabled', True)]
         except Exception as e:
             return [{'error': 'collector tick failed: %s' % str(e)[:200]}]
 
