@@ -10,7 +10,8 @@ import unittest
 import zipfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
-from unittest.mock import patch
+from types import SimpleNamespace
+from unittest.mock import Mock, patch
 
 from cryptography.fernet import Fernet
 from flask import Flask, g
@@ -358,6 +359,116 @@ class DeliveryTests(unittest.TestCase):
         selected = self.job(deliverables=['D16'], workflow_ids=[normal['id']])
         rows = selected['snapshot']['sheets']['故障记录']
         self.assertEqual([r['记录编号'] for r in rows], [normal['id']])
+
+    def test_inspection_commits_results_before_optional_report(self):
+        from modules.inspection import execution
+        from modules.service_management.report_sources import ReportSources
+
+        principal = Principal(id=11, tenant_id=1, roles=['operator'])
+        records = ReportSources(self.services, InventoryFixture(), principal, ['native'])
+        archive = DeliveryStore(records)
+        folder = Path(self.temp.name) / 'reports'
+        context = {'parameters': [{'name': 'processes', 'value': 120}], 'health_status': '良好'}
+        connection = Mock()
+        driver = SimpleNamespace(conn_db2=connection, context=context, checkdb=Mock(return_value=context),
+                                 generate_report=Mock(return_value=None))
+        config = {'_db_type': 'mysql', 'ip': '192.0.2.1', 'port': 3306,
+                  'user': 'fixture', 'password': 'fixture', 'database': 'fixture'}
+        for only, status in [(True, 'done'), (False, 'error')]:
+            with (
+                self.subTest(result_only=only),
+                patch.object(execution.paths, 'REPORTS_DIR', folder),
+                patch.object(execution, 'test_mysql_connection', return_value=(True, 'fixture')),
+                patch('modules.entrypoints.main_mysql.getData', return_value=driver),
+                patch('modules.access.get_principal', return_value=principal),
+                patch('modules.service_management.report_sources.sources_for', return_value=records),
+                patch('modules.operations.inventory_sync.apply_inspection_observation', return_value={}),
+                patch('modules.pro.get_instance_manager'),
+                patch('modules.inspection.analyzer.HistoryManager'),
+                patch('modules.inspection.analyzer.collect_issues', return_value=[]),
+            ):
+                task_id = 'fixture-result' if only else 'fixture-legacy-report-error'
+                task = {'datasource_id': 'native', 'owner_user_id': principal.id,
+                        'owner_tenant_id': principal.tenant_id, 'result_only': only}
+                execution._run_inspection_task(task_id, task, config.copy(), 'fixture', None, None, Mock())
+                self.assertEqual(task['status'], status, task.get('error_msg'))
+                self.assertEqual(task['delivery_run_id'], task_id)
+                observations = {item['id']: item for item in archive.observations(OWNER, ['native'])}
+                self.assertEqual(observations[task_id]['source_results']['parameters']['rows'][0]['value'], 120)
+                if only:
+                    driver.generate_report.assert_not_called()
+                    self.assertFalse(task['report_file'])
+                    self.assertFalse(folder.exists())
+                else:
+                    driver.generate_report.assert_called_once()
+        self.assertEqual(connection.close.call_count, 2)
+
+    def test_selected_results_export_together_or_separately_without_live_collection(self):
+        from modules.service_management.report_sources import ReportSources
+
+        app = Flask(__name__)
+        principal = Principal(id=11, tenant_id=1, roles=['operator'])
+        inventory = InventoryFixture(('one', 'two'))
+        allowed = ['one', 'two']
+        app.config.update(SERVICE_STORE=self.services, REPORT_INVENTORY=inventory,
+                          REPORT_VISIBLE_IDS=lambda _: allowed, DELIVERY_SYNC=True,
+                          DELIVERY_PRINCIPAL_RESOLVER=lambda _: principal)
+
+        @app.before_request
+        def identity():
+            g.security_principal = principal
+
+        app.register_blueprint(bp)
+        archive = DeliveryStore(ReportSources(self.services, inventory, principal, allowed))
+        for run_id, source, name in [('first', 'one', 'fixture_first'),
+                                     ('second', 'one', 'fixture_second'),
+                                     ('excluded', 'two', 'fixture_excluded')]:
+            archive.observe(OWNER, source, {
+                'parameters': {'status': 'collected', 'rows': [{'name': name, 'value': 120}]},
+            }, run_id=run_id)
+
+        client = app.test_client()
+        request = {'source_ids': ['one'], 'deliverables': ['RUN'], 'run_ids': ['first', 'second'],
+                   'period': 'month', 'date': '2025-01-01'}
+        with patch('modules.operations.routes.prepare_batch', side_effect=AssertionError('must not collect')):
+            preview = client.post('/api/report-center/preview', json=request)
+            self.assertEqual(preview.status_code, 200, preview.json)
+            self.assertEqual(preview.json['coverage']['runs'], 2)
+            self.assertEqual(preview.json['coverage']['uncollected_days'], 0)
+            for split, count in [(False, 1), (True, 2)]:
+                response = client.post('/api/report-center/jobs', json={**request, 'split_runs': split})
+                self.assertEqual(response.status_code, 202, response.json)
+                job = response.json['job']
+                self.assertEqual(job['state'], 'published', job.get('error'))
+                self.assertEqual(len(job['artifacts']), count)
+                included = []
+                for artifact in job['artifacts']:
+                    download = client.get('/api/report-center/' + job['id'] + '/download',
+                                          query_string={'artifact_id': artifact['artifact_id']})
+                    self.assertEqual(download.status_code, 200)
+                    workbook = load_workbook(io.BytesIO(download.data), read_only=True)
+                    rows = [str(row) for row in workbook['数据库参数'].values]
+                    workbook.close()
+                    included.append([name for name in ['fixture_first', 'fixture_second', 'fixture_excluded']
+                                     if any(name in row for row in rows)])
+                self.assertEqual(sorted(included), [['fixture_first'], ['fixture_second']] if split
+                                 else [['fixture_first', 'fixture_second']])
+
+        with patch('modules.service_management.delivery_routes.render_job', side_effect=ValueError('fixture render failed')):
+            failed = client.post('/api/report-center/jobs', json=request).json['job']
+        self.assertEqual(failed['state'], 'failed')
+        with patch('modules.operations.routes.prepare_batch', side_effect=AssertionError('must not collect')):
+            retried = client.post('/api/report-center/jobs/' + failed['id'] + '/retry', json={})
+        self.assertEqual(retried.status_code, 202, retried.json)
+        self.assertEqual(retried.json['job']['state'], 'published')
+        self.assertEqual(retried.json['job']['source_manifest_sha256'], failed['source_manifest_sha256'])
+
+        for override in [{'run_ids': ['excluded']}, {'collect_first': True}, {'source_ids': ['one', 'two']}]:
+            response = client.post('/api/report-center/preview', json={**request, **override})
+            self.assertEqual(response.status_code, 400, response.json)
+        allowed.remove('one')
+        denied = client.post('/api/report-center/preview', json=request)
+        self.assertEqual(denied.status_code, 403, denied.json)
 
     def test_direct_sources_need_no_service_registration_or_customer_catalog(self):
         app = Flask(__name__)

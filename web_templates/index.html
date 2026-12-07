@@ -9385,6 +9385,7 @@ function wfCloseRunDrawer() {
               <div style="font-size:11px;color:var(--text-muted);margin-bottom:6px;margin-top:10px;" data-page-node-id="tVzGqEwuFVNHPrgEr6CcjB">📑 <span data-i18n="webui.chapter_select_label" data-page-node-id="sZM432tCL9NGEQZ8FxFoUe">巡检章节</span></div>
               <div id="cf-chapters" style="font-size:14px;font-weight:600" data-page-node-id="FzCbKK5NN8osAHWwW0Kbov"></div>
             </div>
+            <p id="cf-result-only" hidden>本次巡检只保存结果，完成后可在报告中心选择记录导出。</p>
             <div class="btn-row" style="justify-content:space-between" data-page-node-id="NMk60K2YVmdnfBQYr6DLS0">
               <button class="btn btn-ghost" onclick="gotoStep(4)" data-i18n="webui.btn_prev" data-page-node-id="lFEMvi1PN0v9C2sHRF1Egc">← 上一步</button>
               <button class="btn btn-success" id="btn-run" onclick="startInspection()" data-i18n="webui.btn_start_run" data-page-node-id="Z0BuAJyyb8KInzxenXWYox">
@@ -16308,6 +16309,7 @@ function updateChapterCount() {
 
 // ─── Confirm Panel ───
 function fillConfirmPanel() {
+  document.getElementById('cf-result-only').hidden = !document.getElementById('f-datasource').value;
   const typeLabels = {
     mysql: '🐬 ' + i18n('webui.db_type_mysql'),
     pg: '🐘 ' + i18n('webui.db_type_pg'),
@@ -16400,7 +16402,7 @@ async function startInspection() {
   // 检查是否选择了已保存的数据源
   const datasourceId = document.getElementById('f-datasource').value;
   const payload = datasourceId
-    ? { db_type: dbType, datasource_id: datasourceId, inspector_name: inspector, desensitize: document.getElementById('f-desensitize').checked }
+    ? { db_type: dbType, datasource_id: datasourceId, result_only: true, inspector_name: inspector, desensitize: document.getElementById('f-desensitize').checked }
     : { db_type: dbType, name, host, port, user, password, database, tenant, service_name: svcName, jdbc_url: jdbcUrl, inspector_name: inspector, sysdba: document.getElementById('f-sysdba').checked, use_sid: document.getElementById('f-use-sid') ? document.getElementById('f-use-sid').checked : false, driver_version: document.getElementById('f-driver-version')?.value || null, desensitize: document.getElementById('f-desensitize').checked,
         connect_mode: document.getElementById('f-connect-mode')?.value || 'standard',
         auth_source: document.getElementById('f-auth-source')?.value.trim() || 'admin',
@@ -16732,14 +16734,17 @@ function pollStatus() {
           <div class="result-card">
             <div class="ri">📄</div>
             <div class="rd">
-              <h3>${i18n('webui.report_done_title')}</h3>
-              <p>${escHtml(data.report_name || '')}</p>
+              <h3>${data.result_only ? '巡检结果已保存' : i18n('webui.report_done_title')}</h3>
+              <p>${data.result_only ? '可从报告中心选择本次或其他巡检结果导出。' : escHtml(data.report_name || '')}</p>
             </div>
             <div class="report-dl-group">
-              <a class="report-dl-btn report-dl-word" href="/api/download/${currentTaskId}" download>📝 Word</a>
-              <a class="report-dl-btn" href="#report-center" onclick="window.openReportCenter({run_id:'${data.delivery_run_id||''}'});return false;">Excel 分项导出</a>
-              <button class="report-dl-btn report-dl-pdf" type="button" onclick="downloadReportPdf('${currentTaskId}')">📄 PDF</button>
-              <button class="report-dl-btn report-dl-share" type="button" onclick="shareDbInspectReport('${currentTaskId}')">📤 分享</button>
+              ${data.delivery_run_id ? '<a class="report-dl-btn" href="/reports/center?run_id='
+                + encodeURIComponent(data.delivery_run_id) + '">前往报告中心</a>' : ''}
+              ${data.report_name ? `
+                <a class="report-dl-btn report-dl-word" href="/api/download/${currentTaskId}" download>📝 Word</a>
+                <button class="report-dl-btn report-dl-pdf" type="button" onclick="downloadReportPdf('${currentTaskId}')">📄 PDF</button>
+                <button class="report-dl-btn report-dl-share" type="button" onclick="shareDbInspectReport('${currentTaskId}')">📤 分享</button>
+              ` : ''}
             </div>
           </div>
           <div class="result-card-v2">
@@ -16776,6 +16781,15 @@ function pollStatus() {
       } else if (status === 'error') {
         st.textContent = i18n('webui.status_error');
         sp.style.display = 'none';
+        if (data.delivery_run_id) {
+          const result = document.getElementById('result-panel');
+          const link = document.createElement('a');
+          link.href = '/reports/center?run_id=' + encodeURIComponent(data.delivery_run_id);
+          link.className = 'report-dl-btn';
+          link.textContent = '巡检结果已保存，前往报告中心';
+          result.replaceChildren(link);
+          result.style.display = '';
+        }
         document.getElementById('done-btns').style.display = '';
       }
     })

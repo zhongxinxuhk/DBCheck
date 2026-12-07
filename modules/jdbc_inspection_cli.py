@@ -197,7 +197,7 @@ def main(argv=None):
 
     task_metadata = payload.get('task_metadata') or {}
     task = {
-        **{key: task_metadata.get(key) for key in ('datasource_id','owner_user_id','owner_tenant_id')},
+        **{key: task_metadata.get(key) for key in ('datasource_id','owner_user_id','owner_tenant_id','result_only')},
         'id': task_id,
         'db_type': db_type,
         'db_info': db_info,
@@ -305,6 +305,7 @@ def _run_task(payload, task_id, db_type, db_info, task, execute_inspection):
             'auto_analyze': _t.get('auto_analyze') if _t else None,
             'report_file': _t.get('report_file') if _t else None,
             'report_name': _t.get('report_name') if _t else None,
+            'delivery_run_id': _t.get('delivery_run_id') if _t else None,
         }
 
     final_status = {'status': 'error', 'task_id': task_id}

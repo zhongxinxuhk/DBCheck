@@ -12,6 +12,7 @@
     jobs: [],
     timer: null,
     cutoffEdited: false,
+    observations: [],
   };
   const labels = {
     queued: "待生成",
@@ -160,11 +161,15 @@
       )
         .toISOString()
         .slice(0, 19);
+    const runIds = checked($("runs"));
+    const explicit = runIds.length > 0;
     return {
-      source_ids: checked($("assets")),
-      collect_first: $("collect-first").checked,
-      split_sources: $("split-sources").checked,
-      deliverables: checked($("deliverables")),
+      source_ids: explicit
+        ? [...new Set(state.observations.filter((r) => runIds.includes(r.id)).map((r) => r.asset_id))]
+        : checked($("assets")),
+      split_sources: !explicit && $("split-sources").checked,
+      ...(!explicit ? {} : { run_ids: runIds, split_runs: $("split-runs").checked }),
+      deliverables: explicit ? ["RUN"] : checked($("deliverables")),
       period: $("period").value,
       date: $("date").value,
       cutoff: state.cutoffEdited
@@ -173,7 +178,6 @@
       formats: [...root.querySelectorAll("input[name=format]:checked")].map(
         (i) => i.value,
       ),
-      run_id: $("run").value,
       workflow_ids: $("event").value ? [$("event").value] : [],
       sheets: checked($("sheets")),
       layout: $("layout").value,
@@ -364,15 +368,21 @@
         5000,
       );
   }
-  $("combination").onchange = combination;
-  $("period").onchange = () => {
-    $("combination").value = $("period").value;
+  $("combination").onchange = () => {
+    if (checked($("runs")).length && $("combination").value !== "run") renderResults([]);
     combination();
+  };
+  $("period").onchange = () => {
+    if (!checked($("runs")).length) {
+      $("combination").value = $("period").value;
+      combination();
+    }
   };
   $("cutoff").onchange = () => {
     state.cutoffEdited = true;
   };
   $("deliverables").onchange = () => {
+    if (checked($("runs")).length) renderResults([]);
     $("combination").value = "custom";
     sheets();
   };
@@ -411,10 +421,6 @@
       message(e.message, true);
     }
   };
-  $("collect").onclick = () => {
-    $("collect-first").checked = true;
-    $("form").requestSubmit($("form").querySelector('button[type="submit"]'));
-  };
   $("form").onsubmit = async (event) => {
     event.preventDefault();
     const b = event.submitter;
@@ -429,7 +435,6 @@
     } catch (e) {
       message(e.message, true);
     } finally {
-      $("collect-first").checked = false;
       b.disabled = false;
     }
   };
@@ -492,7 +497,6 @@
     state.catalog = catalog.deliverables;
     state.combinations = catalog.combinations;
     $("event").replaceChildren(new Option("本周期相关事件", ""));
-    $("run").replaceChildren(new Option("按周期汇总", ""));
     $("cluster").replaceChildren(new Option("选择集群", ""));
     state.assets = assets.sources.map((source) => ({
       id: source.id,
@@ -537,29 +541,8 @@
       [],
     );
     combination();
-    observations.observations.forEach((r) => {
-      const o = node("option", r.observed_at + " / " + r.id);
-      o.value = r.id;
-      $("run").append(o);
-    });
     const query = new URLSearchParams(location.search);
-    if (query.get("run_id")) {
-      const run = observations.observations.find(
-        (r) => r.id === query.get("run_id"),
-      );
-      if (run) {
-        $("run").value = run.id;
-        $("date").value = run.observed_at.slice(0, 10);
-        $("assets")
-          .querySelectorAll("input")
-          .forEach((i) => (i.checked = i.value === run.asset_id));
-      }
-      $("combination").value = "custom";
-      $("deliverables")
-        .querySelectorAll("input")
-        .forEach((i) => (i.checked = i.value === "RUN"));
-      sheets();
-    }
+    renderResults(query.has("run_id") ? [query.get("run_id")] : []);
     if (!state.assets.length) message("请在资产台账中添加数据源");
     updateSelection();
     await refresh();
@@ -672,6 +655,56 @@
     }
   };
 
+  function filterResults() {
+    const query = $("run-filter").value.trim().toLowerCase();
+    $("runs").querySelectorAll("label").forEach((label) => {
+      label.hidden = !label.textContent.toLowerCase().includes(query);
+    });
+  }
+
+  function updateResultSelection() {
+    const ids = checked($("runs"));
+    $("run-count").textContent = "已选 " + ids.length;
+    $("period-scope").hidden = ids.length > 0;
+    $("split-runs").disabled = ids.length === 0;
+    $("split-sources").disabled = ids.length > 0;
+    if (!ids.length) {
+      $("split-runs").checked = false;
+      return;
+    }
+    const sources = new Set(state.observations.filter((record) => ids.includes(record.id)).map((record) => record.asset_id));
+    $("assets").querySelectorAll("input").forEach((input) => (input.checked = sources.has(input.value)));
+    updateSelection();
+    if ($("combination").value !== "run") {
+      $("combination").value = "run";
+      combination();
+    }
+  }
+
+  function renderResults(selected) {
+    const names = new Map(state.assets.map((asset) => [asset.id, asset.payload.asset_name]));
+    const results = new Map();
+    for (const record of state.observations) {
+      if (!record.id || !names.has(record.asset_id)) continue;
+      const result = results.get(record.id) || { id: record.id, observedAt: record.observed_at, names: new Set() };
+      result.names.add(names.get(record.asset_id));
+      if (String(record.observed_at) > String(result.observedAt)) result.observedAt = record.observed_at;
+      results.set(record.id, result);
+    }
+    const rows = [...results.values()].sort((a, b) => String(b.observedAt).localeCompare(String(a.observedAt)));
+    checks($("runs"), rows.map((result) => ({
+      id: result.id,
+      title: [[...result.names].join("、"), new Date(result.observedAt).toLocaleString(), result.id].join(" · "),
+    })), selected);
+    if (!$("runs").childElementCount) $("runs").append(node("p", "暂无可导出的巡检结果"));
+    filterResults();
+    updateResultSelection();
+  }
+
+  $("run-filter").oninput = filterResults;
+  $("runs").onchange = updateResultSelection;
+  $("run-clear").onclick = () => renderResults([]);
+
   let initialization;
   function active() {
     return root.closest(".page")?.classList.contains("active") ?? true;
@@ -695,28 +728,13 @@
         updateSelection();
       }
       if (context.run_id) {
-        const selected = state.observations.find(
-          (observation) => observation.id === context.run_id,
-        );
-        if (selected && !context.source_ids) {
-          $("assets")
-            .querySelectorAll("input")
-            .forEach(
-              (input) => (input.checked = input.value === selected.asset_id),
-            );
-          updateSelection();
+        const data = await api("observations");
+        state.observations = data.observations;
+        $("run-filter").value = "";
+        renderResults([context.run_id]);
+        if (!checked($("runs")).includes(context.run_id)) {
+          message("此巡检结果不在当前可导出范围", true);
         }
-        let option = [...$("run").options].find(
-          (o) => o.value === context.run_id,
-        );
-        if (!option) {
-          option = node("option", context.run_id);
-          option.value = context.run_id;
-          $("run").append(option);
-        }
-        $("run").value = context.run_id;
-        $("combination").value = "run";
-        combination();
       }
       await refresh();
     } catch (error) {
