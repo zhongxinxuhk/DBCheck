@@ -181,7 +181,9 @@ class BatchStore:
                     "SELECT * FROM operations_batches WHERE id=?", (run_id,)
                 ).fetchone()
             )
-        if run["status"] not in TERMINAL:
+        running = run["status"] not in TERMINAL
+        sending = run["payload"].get("notification", {}).get("status") == "sending"
+        if running or sending:
             try:
                 alive = (
                     abs(
@@ -193,15 +195,21 @@ class BatchStore:
             except (psutil.Error, ValueError):
                 alive = False
             if not alive:
-                for member in run["payload"]["members"]:
-                    if member["status"] not in {"done", "error", "interrupted"}:
-                        member.update(
-                            status="interrupted",
-                            error="执行进程已退出，须复核原任务结果后重新巡检",
-                        )
-                run["payload"]["finished_at"] = time.time()
-                self.update(run_id, run["payload"], "interrupted")
-                run["status"] = "interrupted"
+                if running:
+                    for member in run["payload"]["members"]:
+                        if member["status"] in {"queued", "running", "unconfirmed"}:
+                            member.update(
+                                status="interrupted",
+                                error="执行进程已退出，须复核原任务结果后重新巡检",
+                            )
+                    run["payload"]["finished_at"] = time.time()
+                    run["status"] = "interrupted"
+                if sending:
+                    run["payload"]["notification"] = {
+                        "status": "interrupted",
+                        "error": "通知进程已退出，发送结果待核对",
+                    }
+                self.update(run_id, run["payload"], run["status"])
         return run
 
     def update(self, run_id, payload, status):
@@ -260,6 +268,7 @@ class BatchService:
             "datasource_id": member["instance_id"],
             "inspector_name": run["payload"]["inspector"],
             "desensitize": False,
+            "result_only": run["payload"].get("result_only", False),
             "isolate_process": True,
             "template_id": run["payload"].get("templates", {}).get(member["db_type"]),
             "inspection_timeout": run["payload"]["timeout_seconds"],
@@ -313,6 +322,7 @@ class BatchService:
 
     def run(self, run):
         payload = copy.deepcopy(run["payload"])
+        result_only = payload.get("result_only", False)
         try:
             with self.app.app_context():
                 while True:
@@ -346,12 +356,15 @@ class BatchService:
                             "cancelled",
                         } and task.get("execution_complete", True):
                             result = copy.deepcopy(task.get("result") or {})
-                            report = self.valid_report(
+                            report = None if result_only else self.valid_report(
                                 task.get("report_file") or task.get("report_path")
                             )
-                            success = (
-                                task.get("status") == "done" and report is not None
-                            )
+                            result_id = result.get("delivery_run_id") if result_only else None
+                            completed_output = (result_id == member["task_id"] and bool(result_id)
+                                                if result_only else report is not None)
+                            success = task.get("status") == "done" and completed_output
+                            if success and result_only:
+                                member["result_id"] = result_id
                             logs = task.get("log") or []
                             warnings = [
                                 str(line)[:500]
@@ -383,7 +396,7 @@ class BatchService:
                                         str(
                                             task.get("error_msg")
                                             or task.get("error")
-                                            or "巡检失败或明细报告未生成"
+                                            or ("巡检失败或结果未入库" if result_only else "巡检失败或明细报告未生成")
                                         )
                                     )
                                 )[:500]
@@ -459,9 +472,11 @@ class BatchService:
                 from .findings import compare_previous
 
                 payload["comparison"] = compare_previous(self.store, run, payload)
+                if result_only and payload.get("notify_on_completion"):
+                    payload["notification"] = {"status": "sending"}
                 self.store.update(run["id"], payload, status)
                 try:
-                    output = self.ensure_report(self.store.get(run["id"]))
+                    output = None if result_only else self.ensure_report(self.store.get(run["id"]))
                     if payload.get("notify_on_completion"):
                         payload["notification"] = {"status": "sending"}
                         self.store.update(run["id"], payload, status)
@@ -472,7 +487,10 @@ class BatchService:
                         )
                         self.store.update(run["id"], payload, status)
                 except Exception as error:
-                    payload["report_error"] = str(redact(str(error)))[:500]
+                    if result_only:
+                        payload["notification"] = {"status": "failed", "error": "完成通知发送失败"}
+                    else:
+                        payload["report_error"] = str(redact(str(error)))[:500]
                     self.store.update(run["id"], payload, status)
         except Exception as error:
             for member in payload["members"]:
@@ -484,6 +502,8 @@ class BatchService:
             self.store.update(run["id"], payload, "interrupted")
 
     def ensure_report(self, run):
+        if run["payload"].get("result_only"):
+            raise Conflict("本批次已保存巡检结果，请到报告中心选择结果导出")
         from .exports import batch_docx
 
         self.reports_dir.mkdir(parents=True, exist_ok=True)

@@ -216,7 +216,7 @@ class Groups:
             )
 
 
-def send_completion(run, report_file):
+def send_completion(run, report_file=None):
     """Use the installation's configured recipients and channels after explicit opt-in."""
     import html
     from modules.notify import EmailNotifier, WebhookNotifier, _load_config
@@ -239,6 +239,9 @@ def send_completion(run, report_file):
         "cancelled": "已取消",
         "interrupted": "已中断",
     }
+    status = counts.get(run["status"], run["status"])
+    done = sum(member["status"] == "done" for member in payload["members"])
+    result_count = f"已入库 {done} / {len(payload['members'])} 个数据源的结果" if payload.get("result_only") else ""
     risk_counts = [
         member.get("result", {}).get("risk_count")
         for member in payload["members"]
@@ -254,12 +257,23 @@ def send_completion(run, report_file):
     email = config.get("email", {})
     if email.get("recipients") and email.get("enabled", True) is not False:
         try:
-            sent = EmailNotifier(email).send_report(
-                html.escape(label),
-                "整体巡检",
-                str(report_file),
-                issue_count=issue_count,
-            )
+            notifier = EmailNotifier(email)
+            if payload.get("result_only"):
+                from modules.core.data_security import ensure_egress_allowed, redact
+
+                ensure_egress_allowed("https://" + notifier.host)
+                if notifier.port != 465 and not notifier.use_tls:
+                    raise ValueError("邮件通知须启用验证证书的TLS")
+                sent, _ = notifier.send_alert_mail(
+                    "DBPulse 整体巡检结果通知",
+                    f"<p>{html.escape(redact(label, mask_identity=True))} · {html.escape(status)}</p>"
+                    f"<p>{result_count}。</p>"
+                    "<p>请登录工作台查看批次结果或按需导出。</p>",
+                )
+            else:
+                sent = notifier.send_report(
+                    html.escape(label), "整体巡检", str(report_file), issue_count=issue_count,
+                )
             channels.append({"channel": "邮件", "status": "sent" if sent else "failed"})
         except Exception:
             channels.append(
@@ -275,7 +289,7 @@ def send_completion(run, report_file):
             sent = WebhookNotifier(webhook).send_alert(
                 label,
                 "整体巡检",
-                counts.get(run["status"], run["status"]),
+                status + (" · " + result_count if result_count else ""),
                 issue_count=issue_count,
             )
             channels.append(

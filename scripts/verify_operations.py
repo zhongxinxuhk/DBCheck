@@ -97,6 +97,17 @@ class OperationsTest(unittest.TestCase):
                             "error_msg": "fixture connection failure",
                         }
                         return
+                    if value.get("result_only"):
+                        self.tasks[tid] = {
+                            "status": "done",
+                            "result": {
+                                **({"delivery_run_id": tid} if source["name"] != "missing-evidence" else {}),
+                                "health_score": 90,
+                                "risk_count": 1,
+                                "issues": [{"description": "fixture-risk-" + iid}],
+                            },
+                        }
+                        return
                     folder = self.root / "reports"
                     folder.mkdir(exist_ok=True)
                     path = folder / (tid + ".docx")
@@ -241,6 +252,8 @@ class OperationsTest(unittest.TestCase):
             path = self.root / "reports" / ("整体巡检报告_" + run["id"] + ".docx")
             if value["status"] in TERMINAL and (
                 path.is_file() or value["payload"].get("report_error")
+                or (value["payload"].get("result_only")
+                    and value["payload"].get("notification", {}).get("status") != "sending")
             ):
                 self.assertFalse(
                     value["payload"].get("report_error"),
@@ -434,6 +447,37 @@ class OperationsTest(unittest.TestCase):
         self.assertIn("fixture-risk-", text)
         self.assertNotIn("[IP]", text)
         self.assertEqual(len(doc.inline_shapes), 4)
+
+    def test_result_only_batch_saves_successes_without_rendering_and_retries_failures(self):
+        good = self.create("source-one")
+        bad = self.create("missing-evidence", "192.0.2.11", "CI-002")
+        with (
+            patch.object(self.service, "ensure_report", side_effect=AssertionError("report rendered")) as render,
+            patch("modules.operations.groups.send_completion", return_value={"status": "sent"}) as notify,
+        ):
+            run = self.wait(self.start([good["id"], bad["id"]], result_only=True, notify_on_completion=True))
+            self.assertEqual(run["status"], "partial")
+            members = {member["instance_id"]: member for member in run["payload"]["members"]}
+            self.assertEqual(members[good["id"]]["result_id"], members[good["id"]]["task_id"])
+            self.assertIn("结果未入库", members[bad["id"]]["error"])
+            batch_url = "/api/operations/batches/" + run["id"]
+            selected = self.client.get(batch_url + "/results").json
+            self.assertEqual(selected["result_ids"], [members[good["id"]]["result_id"]])
+            notify.assert_called_once()
+            self.assertIsNone(notify.call_args.args[1])
+            retried = self.client.post(batch_url + "/retry", json={"request_key": "retry-fixture"}).json["run"]
+            self.assertTrue(retried["payload"]["result_only"])
+            self.assertEqual(retried["payload"]["instance_ids"], [bad["id"]])
+            self.wait(retried)
+            self.assertEqual(self.client.get(batch_url + "/results").json["result_ids"], selected["result_ids"])
+            render.assert_not_called()
+        self.assertFalse((self.root / "reports").exists())
+        self.assertEqual(self.client.get(batch_url + "/report").status_code, 409)
+
+        self.owners[good["id"]]["owner_user_id"] = 99
+        remaining = self.client.get(batch_url + "/results").json
+        self.assertEqual(remaining["result_ids"], [])
+        self.assertEqual(remaining["unavailable"], 1)
 
     def test_partial_failure_and_incomplete_collection_are_explicit(self):
         good = self.create("incomplete")

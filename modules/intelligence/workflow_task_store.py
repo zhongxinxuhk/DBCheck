@@ -186,6 +186,7 @@ def save_task(
             "group_ids",
             "selection_filters",
             "notify_on_completion",
+            "result_only",
             "concurrency",
             "timeout_seconds",
             "cluster_concurrency",

@@ -533,7 +533,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
             <div>
               <span class="batch-kicker">Multi-source inspection</span>
               <h2>发起整体巡检</h2>
-              <p>所选数据源与集群成员自动去重。各库采用当前默认巡检模板，也可按库型单独选择模板；任务结束后下载一份包含汇总与各库完整明细的 Word 报告。</p>
+              <p>所选数据源与集群成员自动去重。各库采用当前默认巡检模板，也可按库型单独选择模板。结果入库后，可在报告中心按需合并或逐条导出。</p>
             </div>
             <div class="batch-hero-stats">
               <div class="batch-hero-stat"><strong id="batch-stat-sources">0</strong><span>可用数据源</span></div>
@@ -589,7 +589,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
             <label class="field">新数据源启动时段（北京时间）<span><input id="batch-window-start" type="time"> 至 <input id="batch-window-end" type="time"></span></label>
           </div><div id="batch-weekdays" class="batch-weekdays">允许日期 <label><input type="checkbox" data-weekday="0" checked>周一</label> <label><input type="checkbox" data-weekday="1" checked>周二</label> <label><input type="checkbox" data-weekday="2" checked>周三</label> <label><input type="checkbox" data-weekday="3" checked>周四</label> <label><input type="checkbox" data-weekday="4" checked>周五</label> <label><input type="checkbox" data-weekday="5" checked>周六</label> <label><input type="checkbox" data-weekday="6" checked>周日</label> </div><p class="muted">时段留空可全天执行。时段结束后暂停启动后续数据源，已启动的数据源按超时限制收尾。</p></details>
           <details class="batch-details"><summary>按业务分组与条件纳入</summary><button id="batch-manage-groups" type="button">维护巡检分组</button><div id="batch-grouping"></div></details>
-          <label class="batch-check"><input id="batch-notify" type="checkbox">完成后按通知设置发送整体报告与分组摘要</label>
+          <label class="batch-check"><input id="batch-notify" type="checkbox">完成后按通知设置发送巡检摘要</label>
           </section>
           <details class="batch-details">
             <summary>按数据库类型指定模板</summary>
@@ -610,7 +610,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
           <div class="toolbar">
             <h2 id="run-title"></h2>
             <span class="spacer"></span
-            ><button id="cancel-run" class="danger hidden">取消巡检任务</button><button id="retry-run" class="hidden">仅重试失败 / 未执行项</button><a id="run-download" class="button hidden">下载整体巡检报告</a>
+            ><button id="cancel-run" class="danger hidden">取消巡检任务</button><button id="retry-run" class="hidden">仅重试失败 / 未执行项</button><a id="run-download" class="button hidden" target="_top">下载整体巡检报告</a>
           </div>
           <div id="run-stats" class="stats"></div>
           <div class="progress"><span id="run-progress"></span></div>
@@ -1746,6 +1746,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
             name: $("batch-name").value,
             ...state.groupPicker.value(),
             notify_on_completion:$('batch-notify').checked,
+            result_only: true,
             inspector: $("batch-inspector").value,
             concurrency: Number($("batch-concurrency").value),
             ...executionPolicy(),
@@ -1774,7 +1775,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
           data.runs
             .map(
               (r) =>
-                `<div class="toolbar"><button data-run="${esc(r.id)}">${esc(r.payload.name)}</button><span class="pill ${esc(r.status)}">${esc(labels[r.status] || r.status)}</span><span class="muted">${new Date(r.created * 1000).toLocaleString()} · ${r.summary.done}/${r.summary.total} 个报告已生成</span></div>`,
+                `<div class="toolbar"><button data-run="${esc(r.id)}">${esc(r.payload.name)}</button><span class="pill ${esc(r.status)}">${esc(labels[r.status] || r.status)}</span><span class="muted">${new Date(r.created * 1000).toLocaleString()} · ${r.summary.done}/${r.summary.total} ${r.payload.result_only ? "个结果已入库" : "个报告已生成"}</span></div>`,
             )
             .join("") || '<p class="muted">暂无批量巡检任务。</p>';
       }
@@ -1789,7 +1790,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
         $("run-title").textContent = r.payload.name;
         $("run-stats").innerHTML = [
           ["纳入数据源", c.total],
-          ["报告已生成", c.done],
+          [r.payload.result_only ? "结果已入库" : "报告已生成", c.done],
           ["失败/中断", c.failed],
           ["执行中", c.active],
           ["待执行", c.queued],
@@ -1806,7 +1807,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
         $("run-members").innerHTML = r.payload.members
           .map(
             (m) =>
-              `<tr><td><strong>${esc(m.name)}</strong><br>${esc(m.host)}:${esc(m.port)}</td><td>${esc(m.db_type)}</td><td>${esc(m.cluster_name || "独立实例")}</td><td><span class="pill ${esc(m.status)}">${esc(labels[m.status] || m.status)}</span></td><td>${m.status === "done" ? "风险数 " + esc(m.result?.risk_count ?? "未采集") : ""}${m.error ? "<p>" + esc(m.error) + "</p>" : ""}${(m.warnings || []).map((w) => "<p>" + esc(w) + "</p>").join("")}</td></tr>`,
+              `<tr><td><strong>${esc(m.name)}</strong><br>${esc(m.host)}:${esc(m.port)}</td><td>${esc(m.db_type)}</td><td>${esc(m.cluster_name || "独立实例")}</td><td><span class="pill ${esc(m.status)}">${esc(r.payload.result_only && m.status === "done" ? "结果已入库" : (labels[m.status] || m.status))}</span></td><td>${m.status === "done" ? "风险数 " + esc(m.result?.risk_count ?? "未采集") : ""}${m.error ? "<p>" + esc(m.error) + "</p>" : ""}${(m.warnings || []).map((w) => "<p>" + esc(w) + "</p>").join("")}</td></tr>`,
           )
           .join("");
         const terminal = [
@@ -1821,22 +1822,28 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
         $('run-comparison').innerHTML = (r.payload.comparison || []).map(item=>`<details><summary>${esc(item.name)} · 与上次对比 · 新增 ${item.new.length} / 持续 ${item.persistent.length} / 恢复 ${item.resolved.length} / 待核对 ${item.unverified.length}</summary><p>${esc(item.reason || '')}</p>${['new','persistent','resolved','unverified'].map(key=>item[key].map(issue=>`<p>${esc({new:'新增',persistent:'持续',resolved:'已恢复',unverified:'待核对'}[key])} · ${esc(issue.description)}</p>`).join('')).join('')}${Object.entries(item.changes).map(([key,change])=>`<p>${esc({health_score:'健康评分',risk_count:'风险数',risk_level:'风险等级'}[key]||key)} · ${esc(change.before)} → ${esc(change.after)}</p>`).join('')}</details>`).join('');
         $('run-issues').innerHTML = r.payload.members.flatMap(member=>(member.result?.issues||[]).map(issue=>`<div class="toolbar"><span>${esc(member.name)} · ${esc(issue.level)} · ${esc(issue.description)}</span>${canWrite?`<button data-create-finding data-member="${esc(member.instance_id)}" data-fingerprint="${esc(issue.fingerprint)}">创建 / 查看整改</button>`:''}</div>`)).join('') || '<p class="muted">暂无已采集异常项。</p>';
         $('run-issues').querySelectorAll('[data-create-finding]').forEach(button=>button.onclick=()=>DBPulseTools.createFinding(id,button.dataset.member,button.dataset.fingerprint,showRun).catch(error=>message(error.message)));
-        $("run-download").classList.toggle("hidden", !terminal);
-        $("run-download").href = "/api/operations/batches/" + id + "/report";
+        const resultOnly = r.payload.result_only;
+        const runDownload = $("run-download");
+        runDownload.classList.toggle("hidden", !terminal || (resultOnly && !c.done));
+        runDownload.href = resultOnly
+          ? "/reports/center?batch_id=" + encodeURIComponent(id)
+          : "/api/operations/batches/" + encodeURIComponent(id) + "/report";
+        runDownload.textContent = resultOnly ? "去报告中心选择结果" : "下载整体巡检报告";
         $("run-message").textContent = r.payload.report_error
           ? "报告生成遇到问题，点击下载可重试。" + r.payload.report_error
           : c.failed || c.incomplete || c.cancelled
-            ? "存在失败或采集缺项，整体报告会保留具体原因。"
+            ? (resultOnly ? "已入库的结果可以导出，失败、取消和采集缺项请在下方查看。"
+                          : "存在失败或采集缺项，整体报告会保留具体原因。")
             : "";
         if(r.payload.scope_snapshot?.length){
           const scopes=document.createElement('p');scopes.textContent='本次业务范围 · '+r.payload.scope_snapshot.map(item=>item.name+'（'+item.instance_ids.length+'个）').join('、');$('run-comparison').prepend(scopes);
         }
         if(r.payload.notification){
-          const note=document.createElement('p');note.textContent='完成通知 · '+({sending:'发送中',sent:'已发送',failed:'发送失败，请检查通知设置',skipped:'未配置可用通知渠道'}[r.payload.notification.status]||r.payload.notification.status);$('run-comparison').append(note);
+          const note=document.createElement('p');note.textContent='完成通知 · '+({sending:'发送中',sent:'已发送',failed:'发送失败，请检查通知设置',skipped:'未配置可用通知渠道',interrupted:'发送结果待核对'}[r.payload.notification.status]||r.payload.notification.status);$('run-comparison').append(note);
         }
         if (r.payload.waiting_for_window) $('run-message').textContent = '等待允许的运行时段，当前未启动后续数据源。';
         if (terminal) await loadRuns();
-        if (!terminal)
+        if (!terminal || r.payload.notification?.status === "sending")
           state.poll = setTimeout(
             () => showRun(id).catch((e) => message(e.message)),
             2500,

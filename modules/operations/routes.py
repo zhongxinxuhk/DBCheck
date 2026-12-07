@@ -454,8 +454,12 @@ def prepare_batch(principal, data):
         template = get_template(tid)
         if template is None or db_family(template["db_type"]) != db_family(kind):
             raise ValueError("巡检模板与数据库类型不匹配")
+    result_only = data.get("result_only", False)
+    if not isinstance(result_only, bool):
+        raise ValueError("仅保存巡检结果须为布尔值")
     spec = {
         **normalize_policy(data),
+        **({"result_only": True} if result_only else {}),
         "name": str(data.get("name") or "多数据源整体巡检")[:200],
         "inspector": str(
             data.get("inspector") or principal.display_name or principal.username
@@ -524,11 +528,24 @@ def batch_status(run_id):
     return jsonify(ok=True, run=public_run(authorized_run(run_id)))
 
 
+@bp.route("/api/operations/batches/<run_id>/results")
+def batch_results(run_id):
+    run = authorized_run(run_id)
+    if run["status"] not in TERMINAL:
+        raise Conflict("批量巡检尚未结束")
+    visible = set(visible_ids(actor()))
+    members = run["payload"]["members"]
+    selected = [member["result_id"] for member in members if member["status"] == "done"
+                and member.get("result_id") and member["instance_id"] in visible]
+    return jsonify(ok=True, name=run["payload"]["name"], result_ids=selected,
+                   unavailable=sum(bool(member.get("result_id")) for member in members) - len(selected))
+
+
 @bp.route("/api/operations/batches/<run_id>/report")
 def batch_report(run_id):
     run = authorized_run(run_id)
     if run["status"] not in TERMINAL:
-        raise Conflict("巡检尚未结束，请等待整体报告生成")
+        raise Conflict("巡检尚未结束，请等待结果入库")
     output = resources()[1].ensure_report(run)
     return send_file(
         output, as_attachment=True, download_name="整体巡检报告_" + run_id + ".docx"
@@ -636,6 +653,7 @@ def batch_retry(run_id):
             "query_timeout",
             "row_limit",
             "notify_on_completion",
+            "result_only",
         }
     }
     spec.update(
@@ -710,6 +728,7 @@ def finding_recheck(fid):
             "query_timeout",
             "row_limit",
             "notify_on_completion",
+            "result_only",
         }
     }
     spec.update(

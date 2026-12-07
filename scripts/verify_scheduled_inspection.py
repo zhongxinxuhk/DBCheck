@@ -111,6 +111,22 @@ class ScheduledInspectionTest(unittest.TestCase):
         self.runner._sched_tick(now + timedelta(minutes=2))
         self.assertEqual(self.f.dispatch_count, 2)
 
+    def test_result_only_work_task_keeps_result_link_and_omits_report(self):
+        source = self.f.create()
+        response = self.create([], batch_spec={"instance_ids": [source["id"]], "result_only": True})
+        self.assertEqual(response.status_code, 200, response.get_json())
+        task = response.get_json()["task"]
+        with patch.object(self.f.service, "ensure_report", side_effect=AssertionError("report rendered")) as render:
+            self.assertTrue(self.runner.run_once(task["id"], "manual"))
+            run = self.wait_run(task["id"])
+            self.assertEqual(run["status"], "done", run)
+            self.assertFalse(run["report_path"])
+            output = run["outputs"][0]
+            self.assertEqual(output["summary"]["done"], 1)
+            self.assertEqual(output["results_url"], "/reports/center?batch_id=" + output["batch_run_id"])
+            self.assertNotIn("report_url", output)
+            render.assert_not_called()
+
     def test_scheduled_business_group_reselects_latest_members(self):
         source = self.f.create()
         self.f.inventory.save(
