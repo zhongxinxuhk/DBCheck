@@ -1,11 +1,12 @@
 // Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-import { Alert, Button, Col, Form, Input, Modal, Radio, Row, Select, Switch } from 'antd';
+import { Alert, Button, Col, Collapse, Drawer, Flex, Form, Input, InputNumber, Row, Select, Space, Switch, Typography } from 'antd';
 import { useEffect, useState } from 'react';
 
 import { requestJson } from '../../api/client';
 import { operationMessage, requestOperation, writeOptions } from '../../api/management';
+import { cronFields, cycleOptions, scheduleCron, scheduleFields, scheduleLabel, weekdays, type Cron, type ScheduleFields } from './schedule';
 
 export const jobsPath = '/api/scheduler/jobs';
 
@@ -14,30 +15,26 @@ export interface Job {
   name: string;
   inspector_name?: string;
   notify_on_done?: boolean;
-  cron?: Record<string, string | number | null>;
+  cron?: Cron;
   template_id?: number;
   enabled?: boolean;
   running?: boolean;
   executing?: boolean;
   executing_stage?: string;
+  next_run_time?: string | null;
   db_info?: { datasource_id?: string; host?: string; db_type?: string; label?: string };
 }
 
 interface Source { id: string; name: string; db_type: string; enabled?: boolean }
 interface Template { id: number; template_name: string }
 
-export const cronFields = [
-  ['second', '秒'], ['minute', '分'], ['hour', '时'], ['day', '日'], ['month', '月'], ['day_of_week', '周'],
-] as const;
-
-interface FormValues {
-  name: string;
+interface FormValues extends ScheduleFields {
+  name?: string;
   inspector_name: string;
   datasource_id: string;
   template_id?: number;
   notify_on_done: boolean;
-  mode: 'fields' | 'expression';
-  cron: Record<string, string | number | null>;
+  enabled: boolean;
 }
 
 export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
@@ -45,11 +42,14 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
   inspector: string;
   csrfToken: string;
   close: () => void;
-  saved: () => void;
+  saved: (enabled?: boolean) => void;
 }) {
   const [form] = Form.useForm<FormValues>();
   const selectedId = Form.useWatch('datasource_id', form);
-  const mode = Form.useWatch('mode', form);
+  const initial = scheduleFields(job?.cron);
+  const draft = Form.useWatch((values: FormValues) => values, { form, preserve: true });
+  const cycle = draft?.cycle ?? initial.cycle;
+  const [advanced, setAdvanced] = useState(job?.template_id ? ['options'] : []);
   const [sources, setSources] = useState<Source[]>();
   const [sourceError, setSourceError] = useState(false);
   const [sourceAttempt, setSourceAttempt] = useState(0);
@@ -86,30 +86,27 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
 
   async function save(values: FormValues) {
     if (saving || !selected || selected.enabled === false) return;
-    const cron = values.mode === 'expression'
-      ? { expression: String(values.cron.expression ?? '').trim() }
-      : Object.fromEntries(cronFields.flatMap(([field]) => {
-        const value = String(values.cron[field] ?? '').trim();
-        return value ? [[field, value]] : [];
-      }));
-    if (values.mode === 'fields' && !Object.values(cron).some((value) => value !== '*')) {
+    const cron = scheduleCron(values);
+    if (values.cycle === 'fields' && !Object.values(cron).some((value) => value !== '*')) {
       setError('请至少填写一个有具体值的时间字段。');
       return;
     }
+    const name = values.name?.trim() || `${selected.name || selected.id}巡检`;
     setSaving(true);
     setError(undefined);
     try {
-      await requestOperation(job ? `${jobsPath}/${encodeURIComponent(job.id)}` : jobsPath,
+      const result = await requestOperation<{ ok: boolean; enabled?: boolean }>(job ? `${jobsPath}/${encodeURIComponent(job.id)}` : jobsPath,
         writeOptions(csrfToken, job ? 'PUT' : 'POST', {
-          name: values.name.trim(),
-          label: values.name.trim(),
+          name,
+          label: name,
           datasource_id: values.datasource_id,
           inspector_name: values.inspector_name?.trim(),
           notify_on_done: values.notify_on_done,
           template_id: values.template_id ?? null,
           cron,
+          ...(!job && { enabled: values.enabled }),
         }));
-      saved();
+      saved(result.enabled);
     } catch (failure) {
       setError(operationMessage(failure, '保存失败，请确认巡检周期、数据源和权限后重试。'));
     } finally {
@@ -129,62 +126,128 @@ export default function JobEditor({ job, inspector, csrfToken, close, saved }: {
     templateOptions.push({ value: job.template_id, label: `模板 #${job.template_id}` });
   }
 
+  const limitedSources = sources && !sources.some(({ enabled }) => enabled !== false);
+  const showHour = cycle === 'daily' || cycle === 'weekly' || cycle === 'monthly';
+  const showMinute = showHour || cycle === 'hourly' || cycle === 'hourInterval';
+  const knownCycle = cycle !== 'fields' && cycle !== 'expression';
+  const currentSchedule = { ...initial, ...draft };
+  const hasClearedNumber = Object.values(currentSchedule).some((value) => value === null);
+  const preview = knownCycle && !hasClearedNumber ? scheduleLabel(scheduleCron(currentSchedule)) : undefined;
+
   return (
-    <Modal open title={job ? '编辑定时任务' : '新建定时任务'} okText="保存任务"
-      onOk={() => form.submit()} onCancel={close} closable={!saving} mask={{ closable: !saving }}
-      confirmLoading={saving} cancelButtonProps={{ disabled: saving }}
-      okButtonProps={{ disabled: !selected || selected.enabled === false }}>
-      <Form form={form} layout="vertical" onFinish={(values) => void save(values)} disabled={saving}
+    <Drawer open title={job ? '编辑巡检任务' : '新建巡检任务'} size={600} styles={{ wrapper: { maxWidth: '100vw' } }}
+      onClose={close} closable={!saving} keyboard={!saving} mask={{ closable: false }}
+      footer={<Flex gap={8} justify="end">
+        <Button onClick={close} disabled={saving}>取消</Button>
+        <Button type="primary" loading={saving} disabled={!sources || Boolean(limitedSources)}
+          onClick={() => form.submit()}>{job ? '保存修改' : '创建任务'}</Button>
+      </Flex>}>
+      <Form form={form} layout="vertical" onFinish={() => void save(form.getFieldsValue(true))}
+        disabled={saving} scrollToFirstError
         initialValues={{
-          name: job?.name,
-          datasource_id: currentSource,
+          ...initial, name: job?.name, datasource_id: currentSource,
           inspector_name: job?.inspector_name ?? inspector,
-          template_id: job?.template_id ?? undefined,
-          notify_on_done: job?.notify_on_done ?? true,
-          mode: job?.cron?.expression ? 'expression' : 'fields',
-          cron: job?.cron ?? { hour: '2', minute: '0' },
+          template_id: job?.template_id ?? undefined, notify_on_done: job?.notify_on_done ?? true, enabled: true,
         }}>
         {error && <Alert type="error" showIcon title={error} className="management-feedback" />}
-        <Form.Item name="name" label="任务名称" rules={[{ required: true, whitespace: true }]}>
-          <Input />
-        </Form.Item>
-        {sourceError && <Alert title="数据源加载失败" type="warning" showIcon action={
+        {sourceError && <Alert className="management-feedback" title="数据源加载失败" type="warning" showIcon action={
           <Button size="small" onClick={() => { setSourceError(false); setSourceAttempt((value) => value + 1); }}>重试</Button>
         } />}
-        <Form.Item name="datasource_id" label="数据源" rules={[{ required: true }]}>
-          <Select aria-label="数据源" showSearch optionFilterProp="label" options={sourceOptions} loading={!sources && !sourceError}
+        {limitedSources && <Alert className="management-feedback" type="info" showIcon
+          title="暂无可用于巡检的已启用数据源"
+          action={<Button href="/#datasources" target="_blank" rel="noreferrer">管理数据源</Button>} />}
+        <Form.Item name="datasource_id" label="巡检哪个数据源？" rules={[{ required: true, message: '请选择一个已启用的数据源' }, {
+          validator: (_, value) => !value || sources?.some(({ id, enabled }) => id === value && enabled !== false)
+            ? Promise.resolve() : Promise.reject(new Error('此数据源不可用，请重新选择')),
+        }]}>
+          <Select aria-label="数据源" placeholder="选择已保存的数据源" showSearch optionFilterProp="label"
+            options={sourceOptions} loading={!sources && !sourceError}
             onChange={() => form.setFieldValue('template_id', undefined)} />
         </Form.Item>
-        {templateFailed && <Alert title="模板加载失败" type="warning" showIcon action={
-          <Button size="small" onClick={() => { setCatalog(undefined); setTemplateAttempt((value) => value + 1); }}>重试</Button>
-        } />}
-        <Form.Item name="template_id" label="巡检模板">
-          <Select aria-label="巡检模板" showSearch optionFilterProp="label" allowClear options={templateOptions}
-            loading={Boolean(type && !templates && !templateFailed)}
-            disabled={!type} placeholder="使用默认模板" />
+        <Form.Item name="cycle" label="多久执行一次？">
+          <Select aria-label="执行周期" options={cycleOptions.map(([value, label]) => ({ value, label }))} />
         </Form.Item>
-        <Form.Item name="inspector_name" label="巡检人员"><Input /></Form.Item>
-        <Form.Item name="mode" label="执行周期" extra="按北京时间（UTC+8）执行">
-          <Radio.Group options={[{ value: 'fields', label: '按时间字段' }, { value: 'expression', label: 'Cron 表达式' }]} />
+        <Row gutter={12}>
+          {cycle === 'weekly' && <Col xs={24} sm={8}>
+            <Form.Item name="weekday" label="星期" rules={[{ required: true }]}>
+              <Select aria-label="星期" options={weekdays.map(([value, label]) => ({ value, label }))} />
+            </Form.Item>
+          </Col>}
+          {cycle === 'monthly' && <Col xs={24} sm={8}>
+            <Form.Item name="day" label="日期" rules={[{ required: true }]} extra="当月没有该日期时跳过">
+              <InputNumber min={1} max={31} precision={0} addonAfter="日" />
+            </Form.Item>
+          </Col>}
+          {showHour && <Col span={showMinute ? 8 : 12}>
+            <Form.Item name="hour" label="小时" rules={[{ required: true, type: 'integer', min: 0, max: 23 }]}>
+              <InputNumber min={0} max={23} precision={0} addonAfter="点" />
+            </Form.Item>
+          </Col>}
+          {cycle === 'minuteInterval' && <Col span={12}>
+            <Form.Item name="minuteInterval" label="间隔分钟数" rules={[{ required: true, type: 'integer', min: 1, max: 59 }]}>
+              <InputNumber min={1} max={59} precision={0} addonAfter="分钟" />
+            </Form.Item>
+          </Col>}
+          {cycle === 'hourInterval' && <Col span={12}>
+            <Form.Item name="hourInterval" label="间隔小时数" rules={[{ required: true, type: 'integer', min: 1, max: 23 }]}>
+              <InputNumber min={1} max={23} precision={0} addonAfter="小时" />
+            </Form.Item>
+          </Col>}
+          {showMinute && <Col span={8}>
+            <Form.Item name="minute" label="分钟" rules={[{ required: true, type: 'integer', min: 0, max: 59 }]}>
+              <InputNumber min={0} max={59} precision={0} addonAfter="分" />
+            </Form.Item>
+          </Col>}
+        </Row>
+        {cycle === 'expression' && <Form.Item name={['cron', 'expression']} label="Cron 表达式"
+          extra="分 时 日 月 周，例如 0 2 * * mon"
+          rules={[{ required: true, whitespace: true, message: '请输入 Cron 表达式' }, {
+            validator: (_, value) => !value || [5, 6, 7].includes(value.trim().split(/\s+/).length)
+              ? Promise.resolve() : Promise.reject(new Error('请输入 5、6 或 7 段 Cron 表达式')),
+          }]}>
+          <Input aria-label="Cron 表达式" />
+        </Form.Item>}
+        {cycle === 'fields' && <Row gutter={12}>
+          {cronFields.map(([key, label]) => (
+            <Col span={8} key={key}>
+              <Form.Item name={['cron', key]} label={label}>
+                <Input placeholder={key === 'day_of_week' ? '例如 mon-fri' : '留空使用默认值'} />
+              </Form.Item>
+            </Col>
+          ))}
+        </Row>}
+        <Alert className="management-feedback" type="info" showIcon
+          title={preview || (knownCycle ? '请填写完整的执行时间' : '按自定义周期执行')} description="调度时区为北京时间（UTC+8）。" />
+        <Form.Item name="name" label="任务名称">
+          <Input placeholder={selected ? `${selected.name || selected.id}巡检` : '可选，默认根据数据源命名'} />
         </Form.Item>
-        {mode === 'expression' ? (
-          <Form.Item name={['cron', 'expression']} label="Cron 表达式"
-            rules={[{ required: true, whitespace: true, message: '请输入 Cron 表达式' }]}>
-            <Input aria-label="Cron 表达式" placeholder="例如 0 2 * * mon" />
+        {!job && <Form.Item label="创建后启用自动巡检" extra="关闭时只保存配置，可以之后启用或手动运行一次。">
+          <Form.Item name="enabled" valuePropName="checked" noStyle>
+            <Switch aria-label="创建后启用自动巡检" />
           </Form.Item>
-        ) : (
-          <Row gutter={12}>
-            {cronFields.map(([key, label]) => (
-              <Col span={8} key={key}>
-                <Form.Item name={['cron', key]} label={label}>
-                  <Input placeholder={key === 'day_of_week' ? '例如 mon-fri' : '留空使用默认值'} />
-                </Form.Item>
-              </Col>
-            ))}
-          </Row>
-        )}
-        <Form.Item name="notify_on_done" label="完成后通知" valuePropName="checked"><Switch /></Form.Item>
+        </Form.Item>}
+        <Collapse activeKey={advanced} onChange={setAdvanced} items={[{
+          key: 'options', label: '模板与通知',
+          forceRender: true,
+          children: <>
+            {templateFailed && <Alert title="模板加载失败" type="warning" showIcon action={
+              <Button size="small" onClick={() => { setCatalog(undefined); setTemplateAttempt((value) => value + 1); }}>重试</Button>
+            } />}
+            <Form.Item name="template_id" label="巡检模板">
+              <Select aria-label="巡检模板" showSearch optionFilterProp="label" allowClear options={templateOptions}
+                loading={Boolean(type && !templates && !templateFailed)}
+                disabled={!type} placeholder="使用默认模板" />
+            </Form.Item>
+            <Form.Item name="inspector_name" label="巡检人员"><Input /></Form.Item>
+            <Space>
+              <Form.Item name="notify_on_done" valuePropName="checked" noStyle>
+                <Switch aria-label="完成后通知" />
+              </Form.Item>
+              <Typography.Text>完成后通知</Typography.Text>
+            </Space>
+          </>,
+        }]} />
       </Form>
-    </Modal>
+    </Drawer>
   );
 }

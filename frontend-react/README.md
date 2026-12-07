@@ -44,7 +44,7 @@ Ant Design Pro 官方预览用于参考页面布局、筛选表格、表单和�
 | `/app/` | 六项概览统计、实例类型与巡检次数分布、近 30／90／365 天巡检活动和健康评分。实时监控复用实例采样接口，按实例显示吞吐、连接、延迟和宿主资源。定时巡检与知识库卡片沿用各自菜单权限和数据接口 |
 | `/app/inspection/trends` | Ant Design Charts 折线图、Ant Design 实例选择、缺测提示与对比表。复用历史实例和趋势 API，保留零值、缺测、阈值及最近两次对比 |
 | `/app/intelligence/knowledge` | Ant Design X 的 `Bubble.List`、`Sender` 和 X Markdown。复用 BIC-QA 配置读取及问答 API，沿用库型、外发脱敏、CSRF 和服务端权限 |
-| `/app/inspection/scheduler` | 查看任务与执行阶段，基于已保存数据源新建或编辑任务，选择巡检模板和周期，启停、立即执行、中止、删除及重载配置。内联连接任务可从旧版维护 |
+| `/app/inspection/scheduler` | 按常用周期创建任务，可选择创建后是否启用自动巡检。任务列表显示下次运行时间与执行阶段，支持手动运行、中止、编辑和删除。内联连接任务可从旧版维护 |
 | `/app/intelligence/library` | 查看与筛选知识库文档，检查 Embedding 服务，提交导入、查询异步进度及删除文档 |
 | `/app/operations/inventory` | 已接入 Ant Design Pro 的筛选、分页和详情。台账维护继续从旧版入口进入 |
 
