@@ -107,6 +107,11 @@ def report_center():
     for key in ('run_id', 'batch_id'):
         if request.args.get(key):
             return redirect('/?' + urlencode({key: request.args[key]}) + '#report-center')
+    if request.args.get('mode') == 'monitor':
+        query = {'mode': 'monitor'}
+        if request.args.get('source_id'):
+            query['source_id'] = request.args['source_id']
+        return redirect('/?' + urlencode(query) + '#report-center')
     return redirect('/#report-center')
 
 
@@ -129,6 +134,7 @@ def delivery_preview():
     snapshot = build_snapshot(services, archive(), identity, report_catalog(identity), options)
     return jsonify(ok=True, request=options, coverage=snapshot['coverage'],
                    sheets={k: len(v) for k, v in snapshot['sheets'].items()},
+                   monitoring=snapshot['history_notes'].get('monitor'),
                    source_manifest_sha256=snapshot['source_manifest_sha256'])
 
 

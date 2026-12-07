@@ -387,8 +387,8 @@ def _host_unavailable(reason: str) -> dict:
 class MetricsCollector:
     def __init__(self, socketio=None, db_path: str = None, interval: int = DEFAULT_INTERVAL):
         if db_path is None:
-            from modules.core import paths
-            db_path = os.path.join(str(paths.DATA_DIR), 'pro_metrics.db')
+            from modules.monitor.report_samples import metrics_database
+            db_path = str(metrics_database())
         self.store = MetricsStore(db_path)
         self.socketio = socketio
         self.interval = interval

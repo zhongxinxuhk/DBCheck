@@ -3,7 +3,9 @@
 
 """Cutoff-aware, source-linked datasets for the 24 service deliverables."""
 
+from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta, timezone
+from heapq import nlargest
 import json
 import sqlite3
 from pathlib import Path
@@ -20,6 +22,8 @@ from .delivery_store import digest
 from .owner_field_adaptation import redact_owner_tables
 
 TZ = ZoneInfo('Asia/Shanghai')
+MONITOR_SHEETS = {'日运行监控', '月运行汇总', '年度运行概况', '季度运行概况', '监控采集明细', '资源趋势'}
+MONITOR_DETAIL_LIMIT = 5000
 STATUS = {'pass': '通过', 'fail': '不符合', 'error': '采集失败', 'blocked': '阻断',
           'collected': '已采集', 'not_collected': '未采集', 'needs_review': '待复核',
           'not_applicable': '不适用', 'draft': '草稿', 'submitted': '待审批',
@@ -333,32 +337,84 @@ def build_snapshot(services, archive, actor, catalog, options):
     put('检查明细', check_rows)
     put('健康检查项', check_rows)
     put('专项巡检', [r for r in check_rows if r['检查域'] in {'file_integrity', 'statistics', 'growth', 'file_status', 'deep_logs'}])
+    requested_sheets = options['sheets'] or {
+        sheet for key in options['deliverables'] for sheet in DELIVERABLES[key][2]
+    }
+    include_monitor = bool('source_ids' in options and MONITOR_SHEETS.intersection(requested_sheets)
+                           and not options['run_id'] and not selected_runs)
+    monitor = {}
+    monitor_note = ''
+    monitor_details = []
+    if include_monitor:
+        from modules.monitor.report_samples import stored_samples
+
+        monitor, monitor_note = stored_samples(ids, start, effective_cutoff)
+        monitor_details = nlargest(MONITOR_DETAIL_LIMIT,
+            ((aid, row) for aid in monitor for row in monitor[aid]),
+            key=lambda item: (item[1]['观测时间'], item[0]))
+        monitor_details.reverse()
+        for aid, rows in monitor.items():
+            if rows:
+                source_refs.append({
+                    'id': 'monitor:' + aid, 'version': 1, 'asset_id': aid,
+                    'payload_sha256': digest(canonical(rows).encode()),
+                })
+
+    runs_by_day = defaultdict(list)
+    for run in in_period:
+        day = timestamp(run['payload'].get('collected_at') or run['updated_at']).astimezone(TZ).date()
+        runs_by_day[run['asset_id'], day].append(run['payload'].get('run_id'))
+    failures_by_day = defaultdict(int)
+    for row in check_rows:
+        if row['原始状态'] in {'fail', 'error', 'blocked'}:
+            day = timestamp(row.get('采集时间') or row['记录时间']).astimezone(TZ).date()
+            failures_by_day[row['资产编号'], day] += 1
+
     daily = []
+    summaries = []
     for aid, asset in (assets.items() if not selected_runs else []):
+        samples_by_day = defaultdict(list)
+        for row in monitor.get(aid, []):
+            day = timestamp(row['观测时间']).astimezone(TZ).date()
+            samples_by_day[day].append(row)
         day = start.astimezone(TZ).date()
         active_from = asset['payload'].get('service_start_date') or asset['payload'].get('online_date')
         if active_from:
             day = max(day, datetime.fromisoformat(str(active_from)).date())
-        last = min(end - timedelta(microseconds=1), cutoff).astimezone(TZ).date()
+        last = effective_cutoff.astimezone(TZ).date()
         if asset['payload'].get('offline_date'):
             last = min(last, datetime.fromisoformat(asset['payload']['offline_date']).date() - timedelta(days=1))
+        days = []
         while day <= last and datetime.combine(day, time.min, TZ) < end:
-            samples = [r for r in in_period if r['asset_id'] == aid and
-                       timestamp(r['payload'].get('collected_at') or r['updated_at']).astimezone(TZ).date() == day]
-            daily.append({**business_row(asset), '日期': day.isoformat(), '样本数': len(samples),
-                          '状态': '有采集记录' if samples else '未采集',
-                          '采集批次': [r['payload'].get('run_id') for r in samples],
-                          '异常检查项数': sum(r['原始状态'] in {'fail', 'error', 'blocked'} for r in check_rows
-                                            if r['资产编号'] == aid and timestamp(r.get('采集时间') or r['记录时间']).astimezone(TZ).date() == day)})
+            batches = runs_by_day[aid, day]
+            samples = samples_by_day[day]
+            sample_count = len(samples) if include_monitor else len(batches)
+            data = {**business_row(asset), '日期': day.isoformat(), '样本数': sample_count,
+                    '状态': '有采集记录' if sample_count else '未采集',
+                    '采集批次': batches, '异常检查项数': failures_by_day[aid, day]}
+            if include_monitor:
+                succeeded = sum(r['探测结果'] == '探测成功' for r in samples)
+                failed = sum(r['探测结果'] == '探测失败' for r in samples)
+                data.update({'探测成功数': succeeded, '探测失败数': failed,
+                             '探测未判定数': len(samples) - succeeded - failed,
+                             '首条监控记录': samples[0]['观测时间'] if samples else None,
+                             '末条监控记录': samples[-1]['观测时间'] if samples else None})
+            days.append(data)
             day += timedelta(days=1)
+        daily.extend(days)
+        summary = {**business_row(asset), '周期起': options['start'], '周期止（不含）': options['end'],
+                   '观测天数': sum(bool(r['样本数']) for r in days), '应覆盖天数': len(days),
+                   '采集批次数': sum(len(r['采集批次']) for r in days),
+                   '数据缺口天数': sum(not r['样本数'] for r in days),
+                   '说明': '连续可用性与故障时长需监控事件证据'}
+        if include_monitor:
+            summary.update({'监控样本数': sum(r['样本数'] for r in days),
+                            '探测成功数': sum(r['探测成功数'] for r in days),
+                            '探测失败数': sum(r['探测失败数'] for r in days),
+                            '探测未判定数': sum(r['探测未判定数'] for r in days),
+                            '说明': '按已保存的探测样本统计，缺口可能来自留存限制或采集间隔。' + monitor_note})
+        summaries.append(summary)
     put('日运行监控', daily)
-    summaries = []
-    for aid, asset in assets.items():
-        days = [r for r in daily if r['资产编号'] == aid]
-        summaries.append({**business_row(asset), '周期起': options['start'], '周期止（不含）': options['end'],
-                          '观测天数': sum(bool(r['样本数']) for r in days), '应覆盖天数': len(days),
-                          '采集批次数': sum(r['样本数'] for r in days), '数据缺口天数': sum(not r['样本数'] for r in days),
-                          '说明': '连续可用性与故障时长需监控事件证据'})
     for name in ['月运行汇总', '年度运行概况', '季度运行概况']:
         put(name, summaries)
 
@@ -462,16 +518,23 @@ def build_snapshot(services, archive, actor, catalog, options):
                 row['统计说明'] = '原始指标保留最近观测值，累计计数需结合重置与区间证据分析'
     if sql_groups:
         put('慢SQL', list(sql_groups.values()))
-    monitor_rows = []
-    for r in in_period:
-        for key, source in r['payload'].get('source_results', {}).items():
-            if not isinstance(source, dict):
-                continue
-            for value in source.get('rows') or [{}]:
-                monitor_rows.append({**business_row(assets[r['asset_id']], r), '指标组': key,
-                                     '观测时间': source.get('collected_at') or r['updated_at'],
-                                     '采集状态': source.get('status'), '部分采集': source.get('truncated', False),
-                                     '原因': source.get('reason'), **{label(k): v for k, v in value.items()}})
+    if include_monitor:
+        monitor_rows = [
+            {**business_row(assets[aid]), **row, '来源': '实时监控已保存样本'}
+            for aid, row in monitor_details
+        ]
+        put('资源趋势', monitor_rows)
+    else:
+        monitor_rows = [
+            {**business_row(assets[r['asset_id']], r), '指标组': key,
+             '观测时间': source.get('collected_at') or r['updated_at'],
+             '采集状态': source.get('status'), '部分采集': source.get('truncated', False),
+             '原因': source.get('reason'), **{label(k): v for k, v in value.items()}}
+            for r in in_period
+            for key, source in r['payload'].get('source_results', {}).items()
+            if isinstance(source, dict)
+            for value in source.get('rows') or [{}]
+        ]
     put('监控采集明细', monitor_rows)
     projections = {
         '审批执行': ['标题', '状态', '审批人', '执行人', '审批记录', '执行记录', '维护窗口', '验证证据'],
@@ -551,6 +614,17 @@ def build_snapshot(services, archive, actor, catalog, options):
         'uncollected_days': sum(r['资产编号'] == identity and not r['样本数'] for r in daily),
         'workflows': sum(r['asset_id'] == identity for r in workflows),
         'open_issues': sum(r['资产编号'] == identity for r in sheets['遗留问题'])} for identity in assets}
+    if include_monitor:
+        sample_count = sum(map(len, monitor.values()))
+        snapshot['coverage'].update(monitor_samples=sample_count, monitor_detail_rows=len(monitor_details))
+        snapshot['history_notes']['monitor'] = {
+            'status': monitor_note, 'detail_limit': MONITOR_DETAIL_LIMIT,
+            'detail_truncated': sample_count > len(monitor_details),
+        }
+        details_by_source = Counter(source for source, _ in monitor_details)
+        for aid in assets:
+            snapshot['coverage_by_source'][aid]['monitor_samples'] = len(monitor.get(aid, []))
+            snapshot['coverage_by_source'][aid]['monitor_detail_rows'] = details_by_source[aid]
     if selected_runs:
         snapshot['selected_runs'] = [
             {'id': r['payload']['run_id'], 'asset_id': r['asset_id'],
