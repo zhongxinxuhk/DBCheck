@@ -291,6 +291,32 @@ class GroupChecks(OperationsTest):
             self.assertEqual(result["status"], "sent")
             self.assertEqual(len(result["channels"]), 2)
 
+    def test_result_only_notification_sends_summary_without_attachment(self):
+        fixture = {"status": "partial", "payload": {
+            "name": "脱敏批次", "result_only": True,
+            "members": [{"status": "done", "result": {"risk_count": 1}}, {"status": "error"}],
+        }}
+        with (
+            patch("modules.notify._load_config", return_value={
+                "email": {"recipients": ["fixture@example.invalid"]},
+                "webhook": {"url": "https://fixture.invalid"},
+            }),
+            patch("modules.notify.EmailNotifier") as email,
+            patch("modules.notify.WebhookNotifier") as webhook,
+            patch("modules.core.data_security.ensure_egress_allowed") as check,
+        ):
+            notifier = email.return_value
+            notifier.host = "smtp.example.invalid"
+            notifier.port = 465
+            notifier.send_alert_mail.return_value = (True, None)
+            webhook.return_value.send_alert.return_value = True
+            result = send_completion(fixture)
+            self.assertEqual(result["status"], "sent")
+            check.assert_called_once_with("https://smtp.example.invalid")
+            notifier.send_report.assert_not_called()
+            self.assertIn("已入库 1 / 2", notifier.send_alert_mail.call_args.args[1])
+            self.assertIn("已入库 1 / 2", webhook.return_value.send_alert.call_args.args[2])
+
 
 def load_tests(loader, tests, pattern):
     return unittest.TestSuite(

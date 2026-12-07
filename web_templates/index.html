@@ -8361,6 +8361,7 @@ async function wfSaveTask() {
   const batch_spec = {
     ...JSON.parse(modal.dataset.batchSpec || '{}'),
     ...(modal.__scopePicker?.value() || {}),
+    result_only: true,
     notify_on_completion:document.getElementById('wf-task-notify').checked,
     instance_ids:[...document.querySelectorAll('#wf-task-batch-sources input:checked')].map(input=>input.value),
     cluster_ids:[...document.querySelectorAll('#wf-task-batch-clusters input:checked')].map(input=>input.value),
@@ -8429,7 +8430,14 @@ async function wfOpenRunDrawer(taskId) {
           <span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>发现 ${rn.findings_count || 0}</span>
           <span><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/></svg>方案 ${rn.plan_count || 0}</span>
         </div>
-        ${(rn.outputs || []).filter(output=>output.type==='batch_inspection' && /^[0-9a-f-]{36}$/.test(output.batch_run_id || '')).map(output=>`<div class="wf-run-outs"><a href="/api/operations/batches/${encodeURIComponent(output.batch_run_id)}/report" target="_blank" rel="noopener">下载本次整体巡检报告</a></div>`).join('')}
+        ${(rn.outputs || []).filter(output => output.type === 'batch_inspection'
+          && /^[0-9a-f-]{36}$/.test(output.batch_run_id || '') && (!output.result_only || output.results_url))
+          .map(output => {
+            const id = encodeURIComponent(output.batch_run_id);
+            const url = output.result_only ? '/reports/center?batch_id=' + id : '/api/operations/batches/' + id + '/report';
+            const text = output.result_only ? '去报告中心选择结果' : '下载本次整体巡检报告';
+            return `<div class="wf-run-outs"><a href="${url}" target="_blank" rel="noopener">${text}</a></div>`;
+          }).join('')}
         ${rn.error ? `<div class="wf-ri-error">${wfEscape(rn.error)}</div>` : ''}
         ${outs || (rn.summary ? `<div class="wf-run-outs"><div class="wf-run-out">${wfEscape(rn.summary)}</div></div>` : '')}
       </div>`;

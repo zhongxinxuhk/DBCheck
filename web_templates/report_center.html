@@ -19,6 +19,8 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
         <fieldset>
           <legend>已保存的巡检结果 <span id="rc-run-count">已选 0</span></legend>
           <p>选中结果后按所选记录导出，支持合并或逐条拆分。未选择时按数据源和周期汇总。</p>
+          <p id="rc-batch-scope" hidden></p>
+          <button id="rc-batch-clear" type="button" hidden>查看全部巡检结果</button>
           <input id="rc-run-filter" type="search" placeholder="按数据源、时间或结果编号筛选" aria-label="筛选巡检结果">
           <button id="rc-run-clear" type="button">清空所选结果</button>
           <div id="rc-runs" class="rc-checklist"></div>

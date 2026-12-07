@@ -306,13 +306,10 @@ class TaskRunner:
             )
             run = submit_batch(principal, spec)
             service = resources()[1]
-            outputs = [
-                {
-                    "type": "batch_inspection",
-                    "batch_run_id": run["id"],
-                    "report_url": "/api/operations/batches/" + run["id"] + "/report",
-                }
-            ]
+            result_only = run["payload"].get("result_only", False)
+            outputs = [{"type": "batch_inspection", "batch_run_id": run["id"], "result_only": result_only}]
+            if not result_only:
+                outputs[0]["report_url"] = "/api/operations/batches/" + run["id"] + "/report"
             update_run(run_id, RUN_RUNNING, outputs=outputs, summary="整体巡检执行中")
             while run["status"] not in TERMINAL:
                 latest_task = get_task(task["id"])
@@ -321,8 +318,11 @@ class TaskRunner:
                 time.sleep(0.5)
                 run = service.store.get(run["id"])
             counts = summary(run)
-            report = service.ensure_report(run)
-            message = f"纳入{counts['total']}个数据源，生成报告{counts['done']}个，失败{counts['failed']}个，采集缺项{counts['incomplete']}个"
+            report = "" if result_only else str(service.ensure_report(run))
+            completed_label = "结果入库" if result_only else "生成报告"
+            message = f"纳入{counts['total']}个数据源，{completed_label}{counts['done']}个，失败{counts['failed']}个，采集缺项{counts['incomplete']}个"
+            if result_only and counts["done"]:
+                outputs[0]["results_url"] = "/reports/center?batch_id=" + run["id"]
             status = (
                 RUN_CANCELLED
                 if run["status"] == "cancelled"
@@ -349,7 +349,7 @@ class TaskRunner:
                     for m in run["payload"]["members"]
                 ),
                 summary=message,
-                report_path=str(report),
+                report_path=report,
                 outputs=outputs,
                 error=message if status == RUN_ERROR else "",
             )

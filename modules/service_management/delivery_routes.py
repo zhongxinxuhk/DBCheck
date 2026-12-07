@@ -104,8 +104,9 @@ def submit(job, identity):
 @bp.route('/reports/center')
 def report_center():
     actor()
-    if request.args.get('run_id'):
-        return redirect('/?' + urlencode({'run_id': request.args['run_id']}) + '#report-center')
+    for key in ('run_id', 'batch_id'):
+        if request.args.get(key):
+            return redirect('/?' + urlencode({key: request.args[key]}) + '#report-center')
     return redirect('/#report-center')
 
 

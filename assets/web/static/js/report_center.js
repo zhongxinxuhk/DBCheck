@@ -13,6 +13,7 @@
     timer: null,
     cutoffEdited: false,
     observations: [],
+    batchResults: null,
   };
   const labels = {
     queued: "待生成",
@@ -162,6 +163,8 @@
         .toISOString()
         .slice(0, 19);
     const runIds = checked($("runs"));
+    if (state.batchResults && !runIds.length) throw new Error("请勾选本批次需要导出的巡检结果");
+    if (runIds.length > 30) throw new Error("每次最多选择 30 条巡检结果，请分次导出");
     const explicit = runIds.length > 0;
     return {
       source_ids: explicit
@@ -542,7 +545,11 @@
     );
     combination();
     const query = new URLSearchParams(location.search);
-    renderResults(query.has("run_id") ? [query.get("run_id")] : []);
+    if (query.has("batch_id")) {
+      await selectBatchResults(query.get("batch_id"));
+    } else {
+      renderResults(query.has("run_id") ? [query.get("run_id")] : []);
+    }
     if (!state.assets.length) message("请在资产台账中添加数据源");
     updateSelection();
     await refresh();
@@ -665,7 +672,7 @@
   function updateResultSelection() {
     const ids = checked($("runs"));
     $("run-count").textContent = "已选 " + ids.length;
-    $("period-scope").hidden = ids.length > 0;
+    $("period-scope").hidden = ids.length > 0 || Boolean(state.batchResults);
     $("split-runs").disabled = ids.length === 0;
     $("split-sources").disabled = ids.length > 0;
     if (!ids.length) {
@@ -686,6 +693,7 @@
     const results = new Map();
     for (const record of state.observations) {
       if (!record.id || !names.has(record.asset_id)) continue;
+      if (state.batchResults && !state.batchResults.has(record.id)) continue;
       const result = results.get(record.id) || { id: record.id, observedAt: record.observed_at, names: new Set() };
       result.names.add(names.get(record.asset_id));
       if (String(record.observed_at) > String(result.observedAt)) result.observedAt = record.observed_at;
@@ -701,6 +709,36 @@
     updateResultSelection();
   }
 
+  async function selectBatchResults(batchId) {
+    state.batchResults = new Set();
+    $("batch-scope").hidden = false;
+    $("batch-clear").hidden = false;
+    $("batch-scope").textContent = "正在加载批次结果";
+    renderResults([]);
+    const response = await fetch("/api/operations/batches/" + encodeURIComponent(batchId) + "/results");
+    const result = await response.json();
+    if (!response.ok || !result.ok) {
+      $("batch-scope").textContent = result.error || "无法读取本批次结果";
+      return;
+    }
+    const allowed = new Set(state.observations.map((item) => item.id));
+    const ids = result.result_ids.filter((id) => allowed.has(id));
+    state.batchResults = new Set(ids);
+    $("batch-scope").textContent = result.name + " · 可导出 " + ids.length + " 条结果"
+      + (ids.length > 30 ? "，请分次选择，每次最多 30 条" : "")
+      + (result.unavailable ? " · 部分结果已不可访问" : "");
+    renderResults(ids.length <= 30 ? ids : []);
+  }
+
+  $("batch-clear").onclick = () => {
+    state.batchResults = null;
+    $("batch-scope").hidden = true;
+    $("batch-clear").hidden = true;
+    const url = new URL(location.href);
+    url.searchParams.delete("batch_id");
+    history.replaceState(history.state, "", url);
+    renderResults([]);
+  };
   $("run-filter").oninput = filterResults;
   $("runs").onchange = updateResultSelection;
   $("run-clear").onclick = () => renderResults([]);
@@ -728,6 +766,7 @@
         updateSelection();
       }
       if (context.run_id) {
+        if (state.batchResults) $("batch-clear").onclick();
         const data = await api("observations");
         state.observations = data.observations;
         $("run-filter").value = "";
