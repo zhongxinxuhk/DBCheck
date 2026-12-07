@@ -9656,6 +9656,21 @@ function wfCloseRunDrawer() {
           </div>
         </div>
 
+        <dialog id="job-migration-dialog" class="card" aria-labelledby="job-migration-title" style="width:min(480px,calc(100vw - 32px));margin:auto;color:var(--text);background:var(--surface);">
+          <form id="job-migration-form">
+            <h2 class="card-title" id="job-migration-title">迁移到结果入库</h2>
+            <p id="job-migration-name"></p>
+            <p>保留巡检周期、启用状态、模板和历史报告。迁移后的巡检结果可在报告中心按需导出。</p>
+            <label class="field">数据源<select id="job-migration-source" required></select></label>
+            <p id="job-migration-message" role="status"></p>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ghost" id="job-migration-retry" hidden>重试加载</button>
+              <button type="button" class="btn btn-ghost" id="job-migration-cancel">取消</button>
+              <button type="submit" class="btn btn-primary" id="job-migration-save">确认迁移</button>
+            </div>
+          </form>
+        </dialog>
+
         <!-- 添加/编辑任务表单 -->
         <div class="card" id="add-job-form" style="display:none" data-page-node-id="82SgPkv0E9tmR9T6pxqdn6">
           <div class="card-title" data-page-node-id="L73Jp4VF3WSN8IRVK7kZwE">
@@ -21222,6 +21237,8 @@ function renderJobList(jobs) {
         <div style="display:flex;align-items:center;gap:8px;">
           ${toggleBtn}
           <button class="btn btn-ghost" style="padding:4px 12px;font-size:12px;color:var(--text);" onclick="editJob('${job.id}')">✏️ 编辑</button>
+          ${job.result_only !== true ? '<button class="btn btn-ghost" type="button" data-scheduler-migrate="' +
+            escHtml(job.id) + '"' + (isExecuting ? ' disabled' : '') + '>迁移到结果入库</button>' : ''}
           ${runNowBtn}
           ${cancelBtn}
           <button class="btn btn-ghost" style="padding:4px 12px;font-size:12px;color:var(--danger);" onclick="deleteJob('${job.id}')">🗑 删除</button>
@@ -21231,6 +21248,87 @@ function renderJobList(jobs) {
   }).join('');
   
   container.innerHTML = html;
+  container.onclick = (event) => {
+    const button = event.target.closest('[data-scheduler-migrate]');
+    if (button) showSchedulerMigration(button.dataset.schedulerMigrate);
+  };
+}
+
+function showSchedulerMigration(jobId) {
+  const job = (window._schedulerJobs || []).find((item) => item.id === jobId);
+  if (!job) return;
+  const dialog = document.getElementById('job-migration-dialog');
+  const form = document.getElementById('job-migration-form');
+  const source = document.getElementById('job-migration-source');
+  const status = document.getElementById('job-migration-message');
+  const save = document.getElementById('job-migration-save');
+  const cancel = document.getElementById('job-migration-cancel');
+  const retry = document.getElementById('job-migration-retry');
+  const current = job.db_info?.datasource_id;
+  document.getElementById('job-migration-name').textContent = job.name;
+  let saving = false;
+
+  async function load() {
+    retry.hidden = true;
+    save.disabled = true;
+    source.disabled = true;
+    source.replaceChildren(new Option(current ? (job.db_info.host || current) : '请选择已登记的数据源', current || ''));
+    if (current) {
+      status.textContent = '';
+      save.disabled = false;
+      return;
+    }
+    status.textContent = '正在加载数据源…';
+    try {
+      const response = await fetch('/api/pro/datasources');
+      const data = await response.json();
+      if (!response.ok || !data.ok || !Array.isArray(data.datasources)) throw new Error();
+      if (!dialog.open || dialog.dataset.jobId !== jobId) return;
+      for (const item of data.datasources.filter((item) => item.enabled !== false)) {
+        source.add(new Option((item.name || item.id) + ' · ' + item.db_type, item.id));
+      }
+      source.disabled = source.options.length < 2;
+      status.textContent = source.disabled ? '暂无可迁移的数据源，请先在资产台账登记。' : '请选择与旧任务同库型的数据源。';
+    } catch {
+      if (!dialog.open || dialog.dataset.jobId !== jobId) return;
+      status.textContent = '数据源加载失败，请重试。';
+      retry.hidden = false;
+    }
+  }
+
+  source.onchange = () => { save.disabled = !source.value; };
+  retry.onclick = load;
+  cancel.onclick = () => dialog.close();
+  dialog.oncancel = (event) => { if (saving) event.preventDefault(); };
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (saving || !source.value) return;
+    saving = true;
+    source.disabled = save.disabled = cancel.disabled = true;
+    status.textContent = '正在迁移…';
+    try {
+      const response = await fetch('/api/scheduler/jobs/' + encodeURIComponent(jobId) + '/migrate', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({datasource_id: source.value})
+      });
+      const data = await response.json();
+      if (!response.ok || !data.ok) throw new Error(data.error || '迁移失败，请重试。');
+      dialog.close();
+      loadSchedulerJobs();
+      toastSuccess('任务已迁移到结果入库');
+    } catch (error) {
+      status.textContent = error.message;
+      source.disabled = Boolean(current);
+      save.disabled = !source.value;
+    } finally {
+      saving = false;
+      cancel.disabled = false;
+    }
+  };
+  dialog.dataset.jobId = jobId;
+  dialog.showModal();
+  load();
 }
 
 function formatCronText(cron) {

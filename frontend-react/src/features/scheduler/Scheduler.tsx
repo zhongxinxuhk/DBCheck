@@ -45,7 +45,7 @@ export default function Scheduler({ csrfToken, canWrite, admin, inspector }: {
 }) {
   const { message, modal } = App.useApp();
   const { rows, error, loading, refresh } = useManagementRows<Job>(jobsPath, 'jobs', 5000);
-  const [editor, setEditor] = useState<{ job?: Job }>();
+  const [editor, setEditor] = useState<{ job?: Job; migrate?: boolean }>();
   const [busy, setBusy] = useState<string>();
   const [failure, setFailure] = useState<string>();
   const [filter, setFilter] = useState<Filter>('全部任务');
@@ -138,10 +138,12 @@ export default function Scheduler({ csrfToken, canWrite, admin, inspector }: {
               )}
               <Dropdown trigger={['click']} menu={{
                 items: [
+                  ...(!job.result_only ? [{ key: 'migrate', label: '迁移到结果入库', disabled: Boolean(busy) || job.executing }] : []),
                   ...(!editable ? [{ key: 'legacy', label: <a href={legacyScheduler}>维护内联连接</a> }] : []),
                   { key: 'delete', label: '删除任务', danger: true, disabled: Boolean(busy) || job.executing },
                 ],
                 onClick: ({ key }) => {
+                  if (key === 'migrate') setEditor({ job, migrate: true });
                   if (key === 'delete') modal.confirm({
                     title: `删除「${job.name}」？`,
                     content: '删除后将移除此任务的周期配置。',
@@ -192,12 +194,12 @@ export default function Scheduler({ csrfToken, canWrite, admin, inspector }: {
           ) : <Card><Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description={jobs.length ? '没有符合条件的任务' : '暂无定时巡检任务'} /></Card>}
         </Flex>
       )}
-      {editor && <JobEditor job={editor.job} inspector={inspector} csrfToken={csrfToken} close={() => setEditor(undefined)}
+      {editor && <JobEditor job={editor.job} migrate={editor.migrate} inspector={inspector} csrfToken={csrfToken} close={() => setEditor(undefined)}
         saved={(enabled) => {
           if (!editor.job) { setFilter('全部任务'); setQuery(''); setPage(1); }
           const creation = enabled === true ? '任务已创建，自动巡检已启用' : enabled === false
             ? '任务已创建，自动巡检已停用' : '任务已创建，可在列表查看自动巡检状态';
-          void message.success(editor.job ? '修改已保存' : creation);
+          void message.success(editor.migrate ? '任务已迁移到结果入库' : editor.job ? '修改已保存' : creation);
           setEditor(undefined);
           refresh();
         }} />}

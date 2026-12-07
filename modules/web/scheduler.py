@@ -548,6 +548,31 @@ def _inspection_job_options(config):
     return options
 
 
+class MigrationConflict(ValueError):
+    """The current task state must be resolved before migration."""
+
+
+def _migration_owner(config, actor):
+    from modules.access import get_owner, get_principal
+
+    if config.get('owner_tenant_id') not in (None, actor.tenant_id):
+        raise PermissionError('仅任务所属租户可迁移')
+    identity = config if config.get('owner_user_id') is not None else get_owner(
+        'instance', (config.get('db_info') or {}).get('datasource_id'))
+    if identity is None or identity.get('owner_user_id') is None:
+        if actor.is_admin and actor.tenant_id == 1 and config.get('owner_tenant_id') in (None, 1):
+            return actor
+        raise PermissionError('未登记归属的旧任务须由安装租户管理员迁移')
+    tenant = identity.get('owner_tenant_id')
+    owner_id = identity['owner_user_id']
+    if tenant != actor.tenant_id or (owner_id != actor.id and not actor.is_admin):
+        raise PermissionError('仅任务所属用户或同租户管理员可迁移')
+    owner = actor if owner_id == actor.id else get_principal(owner_id)
+    if owner is None or owner.is_anonymous or owner.tenant_id != tenant:
+        raise MigrationConflict('任务归属用户已失效，请先修正归属')
+    return owner
+
+
 def _resolve_inspection_source(db_info, job_options=None):
     from modules.db_types.dbtype_registry import inspection_type
 
@@ -1120,6 +1145,7 @@ class SchedulerManager:
         logger.info('调度配置已重载，受影响任务 %d 个', affected)
         return affected
     
+    @_lock_job_config
     def _job_func(self, job_id, db_info, inspector_name, notify_on_done, job_options=None):
         """任务执行函数（包装器）
 
@@ -1135,14 +1161,14 @@ class SchedulerManager:
             if self._config_changed():
                 logger.info('[%s] 检测到调度配置文件变化，执行前重载', job_id)
                 self.reload_from_disk()
-                # 重载后按最新配置取参数（db_info / 巡检人员 / 通知开关）
-                for _cfg in _load_jobs():
-                    if _cfg.get('id') == job_id:
-                        db_info = _cfg.get('db_info', db_info)
-                        inspector_name = _cfg.get('inspector_name', inspector_name)
-                        notify_on_done = _cfg.get('notify_on_done', notify_on_done)
-                        job_options = _inspection_job_options(_cfg)
-                        break
+            # 调度回调可能在迁移前已进入执行队列。锁内读取最新参数后再登记运行。
+            for config in _load_jobs():
+                if config.get('id') == job_id:
+                    db_info = config.get('db_info', db_info)
+                    inspector_name = config.get('inspector_name', inspector_name)
+                    notify_on_done = config.get('notify_on_done', notify_on_done)
+                    job_options = _inspection_job_options(config)
+                    break
         except Exception as e:
             logger.warning('[%s] 配置热加载自检失败，按原配置继续: %s', job_id, e)
         # 防重复触发：已有执行句柄说明该任务正在跑，本次直接跳过
@@ -1332,6 +1358,56 @@ class SchedulerManager:
         return self.add_job(cfg)
 
     @_lock_job_config
+    def migrate_job(self, job_id, actor, datasource_id=None):
+        """Bind a legacy task to the chosen registered source without modifying its schedule."""
+        from modules.access import get_owner, visible_to
+        from modules.db_types.dbtype_registry import get_db_meta, inspection_type
+        from modules.driver_registry import db_family
+        from modules.inspection.dal import get_template
+        from modules.jdbc_inspection_cli import JVM_INSPECTION_DB_TYPES
+        from modules.pro import get_instance_manager
+
+        old = next((job for job in _load_jobs() if job.get('id') == job_id), None)
+        if old is None:
+            raise LookupError('任务不存在')
+        owner = _migration_owner(old, actor)
+        old_db = old.get('db_info') or {}
+        previous_source = old_db.get('datasource_id')
+        datasource_id = datasource_id or previous_source
+        if not datasource_id:
+            raise ValueError('请明确选择一个已登记的数据源')
+        if previous_source and datasource_id != previous_source:
+            raise MigrationConflict('任务已绑定数据源，请刷新任务列表')
+        if get_run_handle(job_id):
+            raise MigrationConflict('任务正在执行，请在结束后重试迁移')
+
+        ownership = get_owner('instance', datasource_id)
+        if ((not ownership and (not owner.is_admin or owner.tenant_id != 1))
+                or not visible_to(actor, ownership) or not visible_to(owner, ownership)):
+            raise PermissionError('当前用户或任务归属用户无权访问该数据源')
+        source = get_instance_manager().get_instance(datasource_id)
+        if not source or not source.get('enabled', True):
+            raise ValueError('数据源不存在或已停用')
+        target = inspection_type(source)
+        if target not in JVM_INSPECTION_DB_TYPES and get_db_meta(target) is None:
+            raise ValueError('该数据源的巡检器暂不支持结果入库')
+        if not previous_source:
+            old_type = inspection_type({**old_db, 'db_type': old.get('db_type') or old_db.get('db_type')})
+            if db_family(old_type) != db_family(target):
+                raise ValueError('请选择与旧任务同库型的数据源')
+        if old.get('template_id'):
+            template = get_template(old['template_id'])
+            if template is None or db_family(template['db_type']) != db_family(target):
+                raise ValueError('原巡检模板已失效或与数据源不匹配，请先调整模板')
+
+        if _inspection_job_options(old).get('result_only') is True and 'owner_user_id' in old:
+            return
+        config = {**old, 'owner_user_id': owner.id, 'owner_tenant_id': owner.tenant_id, 'result_only': True,
+                  'db_info': {'datasource_id': datasource_id, 'label': source.get('name') or datasource_id}}
+        if not self.add_job(config):
+            raise MigrationConflict('无法保存迁移配置，请检查任务周期后重试')
+
+    @_lock_job_config
     def remove_job(self, job_id):
         """
         移除定时任务
@@ -1421,6 +1497,7 @@ class SchedulerManager:
                 return self.add_job(job_cfg)
         return False
     
+    @_lock_job_config
     def run_job_now(self, job_id):
         """
         立即执行一次任务（手动触发）
