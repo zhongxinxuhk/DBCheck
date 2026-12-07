@@ -105,7 +105,10 @@ export default function Scheduler({ csrfToken, canWrite, admin, inspector }: {
               {job.executing && <Tag color="processing">{executionStages[job.executing_stage ?? ''] || '执行中'}</Tag>}
               {!editable && <Tag>内联连接</Tag>}
             </Flex>
-            <Typography.Text type="secondary">{sourceName(job)}</Typography.Text>
+            <Flex wrap gap={8}>
+              <Typography.Text type="secondary">{sourceName(job)}</Typography.Text>
+              {job.result_only && <Typography.Link href="/reports/center">报告中心</Typography.Link>}
+            </Flex>
           </div>
           <div>
             <Typography.Text className="scheduler-field-label" type="secondary">执行周期</Typography.Text>

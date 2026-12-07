@@ -4980,6 +4980,8 @@ def _build_scheduler_job_cfg(data, job_id):
     }
     datasource_id = data.get('datasource_id')
     if datasource_id:
+        if 'result_only' in data:
+            job['result_only'] = data['result_only']
         job['db_info'] = {'datasource_id': datasource_id, 'label': data.get('label', datasource_id)}
         return job
     from modules.db_types.connection_profile import inspection_profile
@@ -5020,6 +5022,9 @@ def api_scheduler_add():
 
         # 如果指定了数据源，检查 Pro 模块是否可用
         datasource_id = data.get('datasource_id')
+        result_only = data.get('result_only', False)
+        if not isinstance(result_only, bool) or (result_only and not datasource_id):
+            return jsonify(ok=False, error='仅保存巡检结果须为布尔值，且启用时须绑定数据源'), 400
         if datasource_id:
             error = _scheduler_source_error(datasource_id)
             if error is not None:
@@ -5059,6 +5064,9 @@ def api_scheduler_update(job_id):
 
         # 如果指定了数据源，检查 Pro 模块是否可用
         datasource_id = data.get('datasource_id')
+        result_only = data.get('result_only', False)
+        if not isinstance(result_only, bool) or (result_only and not datasource_id):
+            return jsonify(ok=False, error='仅保存巡检结果须为布尔值，且启用时须绑定数据源'), 400
         if datasource_id:
             error = _scheduler_source_error(datasource_id)
             if error is not None:
