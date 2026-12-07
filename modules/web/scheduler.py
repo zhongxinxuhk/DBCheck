@@ -1323,13 +1323,16 @@ class SchedulerManager:
             list: 任务配置列表（包含调度器中的运行状态）
         """
         jobs = _load_jobs()
-        scheduled_ids = {job.id for job in self.scheduler.get_jobs()}
+        scheduled_jobs = {job.id: job for job in self.scheduler.get_jobs()}
         executing = running_snapshot()   # 正在执行的巡检（#64）
 
         result = []
         for job_cfg in jobs:
             job_cfg = dict(job_cfg)  # 拷贝
-            job_cfg['running'] = job_cfg['id'] in scheduled_ids
+            scheduled = scheduled_jobs.get(job_cfg['id'])
+            job_cfg['running'] = scheduled is not None
+            next_run = getattr(scheduled, 'next_run_time', None)
+            job_cfg['next_run_time'] = next_run.isoformat() if next_run is not None else None
             # 执行中状态（区别于「已启用/运行中调度」）：本次巡检是否真的在跑
             _ex = executing.get(job_cfg['id'])
             job_cfg['executing'] = bool(_ex)

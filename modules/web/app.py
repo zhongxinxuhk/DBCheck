@@ -5019,15 +5019,18 @@ def api_scheduler_add():
             if error is not None:
                 return error
 
+        enabled = data.get('enabled', True)
+        if not isinstance(enabled, bool):
+            return jsonify(ok=False, error='自动巡检状态必须为布尔值'), 400
         job_cfg = _build_scheduler_job_cfg(data, job_id)
-        job_cfg['enabled'] = True
+        job_cfg['enabled'] = enabled
 
         sm = _get_scheduler()
         if any(job['id'] == job_id for job in sm.list_jobs()):
             return jsonify(ok=False, error='任务编号已存在'), 409
         success = sm.add_job(job_cfg, create_only=True)
         if success:
-            return jsonify({'ok': True, 'job_id': job_id, 'msg': 'Task added successfully'})
+            return jsonify({'ok': True, 'job_id': job_id, 'enabled': enabled, 'msg': 'Task added successfully'})
         else:
             return jsonify({'ok': False, 'error': 'Failed to add task (check cron expression)'}), 400
     except Exception as e:
