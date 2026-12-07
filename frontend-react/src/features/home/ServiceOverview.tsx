@@ -4,9 +4,10 @@
 import { ProCard } from '@ant-design/pro-components/card';
 import { Alert, Button, Col, Empty, Flex, Row, Skeleton, Statistic, Tag, Typography } from 'antd';
 import { useEffect, useState, type ReactNode } from 'react';
+import { Link } from 'react-router-dom';
 
 import { requestJson } from '../../api/client';
-import { legacyWorkspaceUrl } from '../../app/routes';
+import { workspaceRoutes } from '../../app/routes';
 
 interface Job {
   id: string;
@@ -21,9 +22,9 @@ interface Document {
   chunk_count?: number;
 }
 
-function SummaryCard<T>({ title, section, field, endpoint, children }: {
+function SummaryCard<T>({ title, to, field, endpoint, children }: {
   title: string;
-  section: string;
+  to: string;
   endpoint: string;
   field: string;
   children: (rows: T[]) => ReactNode;
@@ -45,7 +46,7 @@ function SummaryCard<T>({ title, section, field, endpoint, children }: {
   }, [endpoint, field, attempt]);
 
   return (
-    <ProCard title={title} className="home-metric" extra={<a href={`${legacyWorkspaceUrl}#${section}`}>查看详情</a>}>
+    <ProCard title={title} className="home-metric" extra={<Link to={to}>查看详情</Link>}>
       {rows ? <div className="workbench-reveal">{children(rows)}</div> : failed ? (
         <Alert type="warning" showIcon title={`${title}统计暂不可用`} action={
           <Button size="small" onClick={() => { setFailed(false); setAttempt((value) => value + 1); }}>重试</Button>
@@ -61,7 +62,7 @@ export default function ServiceOverview({ scheduler, knowledge }: { scheduler: b
   return (
     <Row gutter={[16, 16]}>
       {scheduler && <Col xs={24} lg={span}>
-        <SummaryCard<Job> title="定时巡检" section="scheduler" endpoint="/api/scheduler/jobs" field="jobs">
+        <SummaryCard<Job> title="定时巡检" to={workspaceRoutes.scheduler} endpoint="/api/scheduler/jobs" field="jobs">
           {(jobs) => {
             const executing = jobs.filter((job) => job.executing);
             const scheduled = jobs.filter((job) => job.running);
@@ -89,7 +90,7 @@ export default function ServiceOverview({ scheduler, knowledge }: { scheduler: b
         </SummaryCard>
       </Col>}
       {knowledge && <Col xs={24} lg={span}>
-        <SummaryCard<Document> title="知识库" section="rag" endpoint="/api/rag/documents" field="documents">
+        <SummaryCard<Document> title="知识库" to={workspaceRoutes.library} endpoint="/api/rag/documents" field="documents">
           {(docs) => {
             const chunks = docs.reduce((total, doc) => total + (doc.chunk_count ?? 0), 0);
             const sources = new Map<string, number>();

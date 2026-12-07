@@ -1,7 +1,7 @@
 // Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
-import { AppstoreOutlined, CommentOutlined, DatabaseOutlined, LineChartOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
+import { AppstoreOutlined, BookOutlined, ClockCircleOutlined, CommentOutlined, DatabaseOutlined, LineChartOutlined, LogoutOutlined, RollbackOutlined, UserOutlined } from '@ant-design/icons';
 import { PageContainer, ProLayout } from '@ant-design/pro-components/layout';
 import { App, Button, Result, Spin } from 'antd';
 import { lazy, Suspense, useEffect, useState } from 'react';
@@ -15,6 +15,8 @@ import { legacyWorkspaceUrl, workspaceRoutes } from './routes';
 
 const Home = lazy(() => import('../features/home/Home'));
 const Inventory = lazy(() => import('../features/inventory/Inventory'));
+const Scheduler = lazy(() => import('../features/scheduler/Scheduler'));
+const Library = lazy(() => import('../features/library/Library'));
 const Trend = lazy(() => import('../features/trend/Trend'));
 const Knowledge = lazy(() => import('../features/knowledge/Knowledge'));
 const navigation = {
@@ -22,7 +24,9 @@ const navigation = {
   routes: [
     { path: workspaceRoutes.home, name: '工作台', icon: <AppstoreOutlined /> },
     { path: workspaceRoutes.inventory, name: '运维台账', icon: <DatabaseOutlined /> },
+    { path: workspaceRoutes.scheduler, name: '定时巡检', permission: 'scheduler', icon: <ClockCircleOutlined /> },
     { path: workspaceRoutes.trends, name: '巡检趋势', permission: 'trend', icon: <LineChartOutlined /> },
+    { path: workspaceRoutes.library, name: '知识库', permission: 'rag', icon: <BookOutlined /> },
     { path: workspaceRoutes.knowledge, name: 'BIC-QA 知识对话', permission: 'bicqa', icon: <CommentOutlined /> },
   ],
 };
@@ -30,7 +34,7 @@ const navigation = {
 interface Session {
   logged_in: boolean;
   csrf_token: string;
-  user: { username: string; nickname?: string };
+  user: { username: string; nickname?: string; roles?: string[] };
   menus?: { menu_code: string }[];
 }
 
@@ -68,6 +72,9 @@ export default function Workspace() {
   if (!session) return <div className="page-loading"><Spin size="large" /></div>;
 
   const permissions = new Set(session.menus?.map(({ menu_code }) => menu_code));
+  const roles = session.user.roles ?? [];
+  const admin = roles.includes('admin');
+  const canWrite = admin || roles.includes('operator');
   const routes = navigation.routes.filter(({ permission }) => !permission || permissions.has(permission));
 
   async function signOut(csrfToken: string) {
@@ -108,20 +115,30 @@ export default function Workspace() {
       menuItemRender={(item, element) => <Link to={item.path ?? '/'}>{element}</Link>}
       headerTitleRender={(logo) => <Link className="workspace-brand" to="/" aria-label="DBPulse 工作台">{logo}</Link>}
       avatarProps={{
-        title: session.user.nickname || session.user.username,
+        title: <span className="workspace-avatar-name">{session.user.nickname || session.user.username}</span>,
         icon: <UserOutlined />,
         size: 'small',
       }}
       actionsRender={() => [
-        <Button key="legacy" type="text" href={legacyWorkspaceUrl} icon={<RollbackOutlined />}>旧版工作台</Button>,
+        <Button key="legacy" type="text" href={legacyWorkspaceUrl} icon={<RollbackOutlined />}
+          aria-label="旧版工作台" title="旧版工作台"><span className="workspace-header-label">旧版工作台</span></Button>,
         <Button key="logout" type="text" icon={<LogoutOutlined />} loading={loggingOut}
-          onClick={() => void signOut(session.csrf_token)}>退出登录</Button>,
+          aria-label="退出登录" title="退出登录" onClick={() => void signOut(session.csrf_token)}>
+          <span className="workspace-header-label">退出登录</span>
+        </Button>,
       ]}
     >
       <Suspense fallback={<div className="page-loading"><Spin size="large" /></div>}>
         <Routes>
           <Route index element={<Home permissions={permissions} />} />
           <Route path={workspaceRoutes.inventory} element={<Inventory />} />
+          <Route path={workspaceRoutes.scheduler} element={permissions.has('scheduler')
+            ? <Scheduler csrfToken={session.csrf_token} canWrite={canWrite} admin={admin}
+                inspector={session.user.nickname || session.user.username} />
+            : <Result status="403" title="没有访问权限" />} />
+          <Route path={workspaceRoutes.library} element={permissions.has('rag')
+            ? <Library csrfToken={session.csrf_token} canWrite={canWrite} />
+            : <Result status="403" title="没有访问权限" />} />
           <Route path={workspaceRoutes.trends} element={permissions.has('trend')
             ? <Trend /> : <Result status="403" title="没有访问权限" />} />
           <Route path={workspaceRoutes.knowledge} element={permissions.has('bicqa')

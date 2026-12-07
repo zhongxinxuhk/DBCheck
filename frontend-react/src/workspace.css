@@ -293,3 +293,24 @@ body {
     animation: none !important;
   }
 }
+
+.management-feedback {
+  margin-bottom: 16px;
+}
+
+@media (max-width: 767px) {
+  .workspace-header-label,
+  .workspace-avatar-name {
+    display: none;
+  }
+
+  .management-table .ant-pro-table-list-toolbar-right {
+    width: 100%;
+    min-width: 0;
+  }
+
+  .management-table .ant-pro-table-list-toolbar-right > div {
+    flex-wrap: wrap;
+    justify-content: flex-start;
+  }
+}
