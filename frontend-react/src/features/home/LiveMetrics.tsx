@@ -6,6 +6,9 @@ import Line from '@ant-design/plots/es/components/line';
 import { ProCard } from '@ant-design/pro-components/card';
 import { Alert, Button, Col, Empty, Flex, Row, Select, Tag, Typography } from 'antd';
 import { memo, useEffect, useState } from 'react';
+import { Link } from 'react-router-dom';
+
+import { workspaceRoutes } from '../../app/routes';
 
 import { requestJson } from '../../api/client';
 import { chartColors } from '../chartColors';
@@ -141,7 +144,7 @@ const MetricChart = memo(function MetricChart({ samples, series, unit, percent }
 
 const units = ['次/秒', '个', 'ms', '%'];
 
-export default function LiveMetrics() {
+export default function LiveMetrics({ canViewReports }: { canViewReports: boolean }) {
   const [summary, setSummary] = useState<Summary>();
   const [summaryError, setSummaryError] = useState(false);
   const [loadingSummary, setLoadingSummary] = useState(true);
@@ -232,7 +235,10 @@ export default function LiveMetrics() {
           setFailure(undefined);
           setRefresh((value) => value + 1);
         }}>刷新</Button>
-        <Button href={'/reports/center?mode=monitor' + (id ? '&source_id=' + encodeURIComponent(id) : '')}>导出监控报告</Button>
+        {canViewReports && <Link to={{
+          pathname: workspaceRoutes.reportCenter,
+          search: new URLSearchParams({ mode: 'monitor', ...(id ? { source_id: id } : {}) }).toString(),
+        }}>导出监控报告</Link>}
         {last && Number.isFinite(Date.parse(last.ts)) && <Typography.Text type="secondary">
           最近采样 {sampleLabel.format(new Date(last.ts))}
         </Typography.Text>}

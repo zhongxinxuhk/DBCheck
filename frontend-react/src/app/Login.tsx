@@ -31,7 +31,8 @@ export default function Login() {
       if (code !== 0) throw new ApiError(code, '登录失败。');
       clearEmbeddedLogin();
       const destination = Object.values(workspaceRoutes).find((path) => path === params.get('next'));
-      navigate(destination ?? workspaceRoutes.home, { replace: true });
+      const search = destination ? new URLSearchParams(params.get('nextSearch') ?? '').toString() : '';
+      navigate({ pathname: destination ?? workspaceRoutes.home, search }, { replace: true });
     } catch (failure) {
       setError(failure instanceof ApiError && failure.status === 401
         ? '用户名或密码错误。'

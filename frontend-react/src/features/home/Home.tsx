@@ -83,7 +83,7 @@ export default function Home({ permissions }: { permissions: ReadonlySet<string>
           } />
         )}
         <Suspense fallback={<LiveMetricsFallback />}>
-          <LiveMetrics />
+          <LiveMetrics canViewReports={permissions.has('report-center')} />
         </Suspense>
         <Suspense fallback={<ActivityFallback canViewTrends={canViewTrends} />}>
           <InspectionActivity canViewTrends={canViewTrends} />

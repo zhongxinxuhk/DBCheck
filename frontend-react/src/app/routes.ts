@@ -4,6 +4,7 @@
 export const workspaceRoutes = {
   home: '/',
   inventory: '/operations/inventory',
+  reportCenter: '/reports/center',
   scheduler: '/inspection/scheduler',
   library: '/intelligence/library',
   trends: '/inspection/trends',
