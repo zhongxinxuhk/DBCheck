@@ -154,3 +154,50 @@ def test_gbase8a_connection_endpoint_matches_inspection_endpoint_ssh_rule():
 
     tunneled = {'host': '[::1]', 'ssh_host': 'bastion.example.', 'ssh_tunnel': True}
     assert connection_endpoint(tunneled) == ('bastion.example', 0)
+
+
+def test_cluster_collector_closes_tunnel_and_kills_process_tree_on_timeout(tmp_path, monkeypatch):
+    import subprocess
+    from modules.clusters import collector
+
+    monkeypatch.setattr(paths, 'DATA_DIR', tmp_path)
+    tunnel = Mock()
+    monkeypatch.setattr('modules.ssh.resolve_db_endpoint', lambda *a, **kw: ('127.0.0.1', 31001, tunnel))
+
+    proc = Mock()
+    proc.poll.return_value = None
+    proc.communicate.side_effect = subprocess.TimeoutExpired(['python'], 35)
+    monkeypatch.setattr(subprocess, 'Popen', lambda *a, **kw: proc)
+
+    killed = []
+    monkeypatch.setattr('modules.core.proc_registry.kill_process_tree', killed.append)
+
+    with pytest.raises(TimeoutError, match='35'):
+        collector.collect_node(
+            {'host': '10.0.0.9', 'port': 1521, 'db_type': 'oracle', 'user': 'u', 'password': 'p'},
+            'rac',
+        )
+
+    tunnel.close.assert_called_once()
+    assert proc in killed
+
+
+def test_db_executor_respects_inspection_lease(tmp_path, monkeypatch):
+    import threading
+    from modules.intelligence import db_executor
+
+    monkeypatch.setattr(paths, 'DATA_DIR', tmp_path)
+    monkeypatch.setattr(db_executor, '_exec_pymysql',
+                        Mock(side_effect=AssertionError('must not dial while lease is held')))
+    source = {'host': '10.0.0.10', 'port': 3306, 'db_type': 'mysql', 'user': 'u', 'password': 'p'}
+
+    out = {}
+    with sql_safety.inspection_lease(source, 'mysql'):
+        t = threading.Thread(
+            target=lambda: out.update(db_executor.execute_instance_query(source, 'SELECT 1'))
+        )
+        t.start()
+        t.join(timeout=5)
+
+    assert out['ok'] is False
+    assert '已有巡检' in out['error']
