@@ -782,7 +782,7 @@ class MonitorEngine:
         try:
             data = run_monitor_worker({
                 'source': inst, 'db_type': db_type, 'queries': sqls, 'timeout': timeout,
-                'native_sql': native,
+                'native_sql': native, 'inspection_safe': True,
             }, timeout)
         except (TimeoutError, ValueError, RuntimeError, OSError) as error:
             data = {'fatal': str(error)}

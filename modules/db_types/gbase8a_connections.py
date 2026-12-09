@@ -15,12 +15,11 @@ _log = logging.getLogger(__name__)
 
 
 def connection_endpoint(options):
-    host = str(options.get('host') or options.get('ip') or '').strip().lower()
-    if host in ('', 'localhost', '127.0.0.1', '::1', '[::1]'):
-        host = '127.0.0.1'
-        if options.get('ssh_tunnel', options.get('ssh_enabled', True)):
-            host = str(options.get('ssh_host') or '').strip().lower() or host
-    return host, int(options['port'])
+    host = str(options.get('host') or options.get('ip') or '').strip().strip('[]').rstrip('.').lower()
+    if host in ('', 'localhost', '127.0.0.1', '::1'):
+        ssh_host = str(options.get('ssh_host') or '').strip().rstrip('.').lower()
+        host = ssh_host if options.get('ssh_tunnel') and ssh_host else '127.0.0.1'
+    return host, int(options.get('port') or 0)
 
 
 def cooldown_file(options):

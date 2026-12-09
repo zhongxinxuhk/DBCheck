@@ -273,6 +273,64 @@ class InspectionCursor:
     def __exit__(self, *args):
         self.close()
 
+    def _kill_mysql_query(self):
+        """Best-effort server-side KILL QUERY for PyMySQL / GBase 8a timeouts."""
+        if self.connection is None or self.connection.family != "mysql":
+            return
+        raw = self.connection.raw
+        conn_obj = None
+        for candidate in (raw, getattr(raw, "connection", None)):
+            if candidate is None:
+                continue
+            if (
+                callable(getattr(candidate, "thread_id", None))
+                and isinstance(getattr(candidate, "host", None), str)
+                and isinstance(getattr(candidate, "port", None), int)
+                and isinstance(getattr(candidate, "user", None), str)
+            ):
+                conn_obj = candidate
+                break
+        if conn_obj is None:
+            return
+        try:
+            tid = conn_obj.thread_id()
+        except Exception:
+            return
+        if not isinstance(tid, int) or isinstance(tid, bool) or tid <= 0:
+            return
+        host = conn_obj.host
+        port = conn_obj.port
+        user = conn_obj.user
+        ctrl = None
+        try:
+            import inspect
+            import pymysql
+
+            kwargs = dict(
+                host=host,
+                port=port,
+                user=user,
+                password=getattr(conn_obj, "password", "") or "",
+                connect_timeout=2,
+                read_timeout=2,
+                write_timeout=2,
+                autocommit=True,
+            )
+            ssl_ctx = getattr(conn_obj, "ssl", None)
+            if ssl_ctx:
+                kwargs["ssl"] = ssl_ctx
+            elif "ssl_disabled" in inspect.signature(pymysql.Connection).parameters:
+                kwargs["ssl_disabled"] = True
+            ctrl = pymysql.connect(**kwargs)
+            with ctrl.cursor() as cur:
+                cur.execute(f"KILL QUERY {int(tid)}")
+        except Exception:
+            pass
+        finally:
+            if ctrl is not None:
+                with suppress(Exception):
+                    ctrl.close()
+
     def _cancel(self):
         for target in (
             self.raw,
@@ -287,6 +345,7 @@ class InspectionCursor:
                     return
                 except Exception:
                     pass
+        self._kill_mysql_query()
         try:
             self.connection.raw.close()
         except Exception:

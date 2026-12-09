@@ -137,10 +137,11 @@ def _query_batch(payload, options):
     try:
         if payload.get('inspection_safe'):
             from modules.inspection.sql_safety import guarded_connection
-            # Finish the SQL round before the parent process's 35-second deadline.
+            # Finish the SQL round before the parent process's worker deadline.
             # Keep wrapping inside try: if the guard itself fails, the raw connection
             # still has to be released by the finally below.
-            conn = guarded_connection(conn, db_type, total_timeout=25)
+            budget = min(max(15, int(payload.get('timeout') or 25)), 60)
+            conn = guarded_connection(conn, db_type, total_timeout=budget)
         for i, sql in enumerate(queries):
             warning_count = len(getattr(conn, 'warnings', []))
             try:
@@ -151,11 +152,28 @@ def _query_batch(payload, options):
                     if reason:
                         raise ValueError(reason)
                 cur = conn.cursor()
+                drain_risk = False
                 try:
                     cur.execute(sql)
                     cols = [str(column[0]).lower() for column in (cur.description or ())]
                     raw = fetch_rows(cur, MAX_QUERY_ROWS + 1, strict=True)
+                    if len(raw) > MAX_QUERY_ROWS or getattr(cur, 'truncated', False):
+                        drain_risk = True
+                except Exception:
+                    drain_risk = True
+                    raise
                 finally:
+                    raw_cur = getattr(cur, 'raw', cur)
+                    if drain_risk and type(raw_cur).__name__ == 'SSCursor':
+                        # Avoid SSCursor.close() -> _flush() draining unbounded rows over the socket.
+                        try:
+                            raw_cur._result = None
+                        except Exception:
+                            pass
+                        try:
+                            conn.close()
+                        except Exception:
+                            pass
                     try:
                         cur.close()
                     except Exception:
