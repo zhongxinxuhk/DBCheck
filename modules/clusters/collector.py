@@ -145,6 +145,8 @@ def collect_node(instance, kind, previous=None):
 
 
 def _collect_node(instance, kind, previous=None):
+    from contextlib import suppress
+    from modules.core.proc_registry import kill_process_tree, register_proc, unregister_proc
     from modules.ssh import resolve_db_endpoint
     from modules.core.data_security import assert_readonly_sql
     sqls = queries(kind)
@@ -155,27 +157,46 @@ def _collect_node(instance, kind, previous=None):
     payload['inspection_safe'] = True
     payload['db_type'] = 'oracle_jdbc' if db_family(instance['db_type'])=='oracle' else 'dm'
     host,port,tunnel = resolve_db_endpoint(instance,log=lambda *args:None)
-    payload.update(host=host,port=port,queries=list(sqls.values()))
-    url = str(payload.get('jdbc_url') or '')
-    if url.startswith('(') and payload['db_type']=='oracle_jdbc':
-        url = 'jdbc:oracle:thin:@'+url
-    if tunnel and url:
-        # Avoid silently bypassing SSH with a complete, original remote URL.
-        if payload['db_type']=='oracle_jdbc' and re.fullmatch(r'jdbc:oracle:thin:@//[^/:]+:\d+/[^;?]+',url):
-            url = re.sub(r'(?<=@)//[^/:]+:\d+',f'//{host}:{port}',url)
-        else:
-            raise ValueError('SSH 集群节点请使用主机、端口和服务名连接，或使用单地址 Oracle EZConnect URL')
-    payload['jdbc_url'] = url
-    command = [sys.executable,'--jdbc-collect-cli'] if getattr(sys,'frozen',False) else [
-        sys.executable,str(PROJECT_ROOT/'modules/monitor/jdbc_collect_cli.py')]
-    environment = dict(os.environ,DBCheck_NO_GEVENT_PATCH='1',
-                       PYTHONIOENCODING='utf-8',PYTHONUTF8='1')
     try:
-        process = subprocess.run(command,input=json.dumps(payload),capture_output=True,text=True,
-                                 encoding='utf-8',errors='replace',timeout=35,env=environment)
+        payload.update(host=host,port=port,queries=list(sqls.values()))
+        url = str(payload.get('jdbc_url') or '')
+        if url.startswith('(') and payload['db_type']=='oracle_jdbc':
+            url = 'jdbc:oracle:thin:@'+url
+        if tunnel and url:
+            # Avoid silently bypassing SSH with a complete, original remote URL.
+            if payload['db_type']=='oracle_jdbc' and re.fullmatch(r'jdbc:oracle:thin:@//[^/:]+:\d+/[^;?]+',url):
+                url = re.sub(r'(?<=@)//[^/:]+:\d+',f'//{host}:{port}',url)
+            else:
+                raise ValueError('SSH 集群节点请使用主机、端口和服务名连接，或使用单地址 Oracle EZConnect URL')
+        payload['jdbc_url'] = url
+        command = [sys.executable,'--jdbc-collect-cli'] if getattr(sys,'frozen',False) else [
+            sys.executable,str(PROJECT_ROOT/'modules/monitor/jdbc_collect_cli.py')]
+        environment = dict(os.environ,DBCheck_NO_GEVENT_PATCH='1',
+                           PYTHONIOENCODING='utf-8',PYTHONUTF8='1')
+        creation = ({'creationflags': subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP}
+                    if os.name == 'nt' else {'start_new_session': True})
+        proc = subprocess.Popen(
+            command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            text=True, encoding='utf-8', errors='replace', env=environment, **creation,
+        )
+        register_proc(proc)
+        try:
+            stdout, _ = proc.communicate(input=json.dumps(payload), timeout=35)
+        except subprocess.TimeoutExpired as error:
+            kill_process_tree(proc)
+            with suppress(Exception):
+                proc.wait(timeout=5)
+            raise TimeoutError('集群节点采集超过 35 秒') from error
+        except BaseException:
+            kill_process_tree(proc)
+            raise
+        finally:
+            if proc.poll() is None:
+                kill_process_tree(proc)
+            unregister_proc(proc)
         # Existing CLI prints the structured batch on its final JSON line.
-        lines = [line for line in process.stdout.splitlines() if line.strip().startswith('{')]
-        if process.returncode or not lines:
+        lines = [line for line in (stdout or '').splitlines() if line.strip().startswith('{')]
+        if proc.returncode or not lines:
             raise ValueError('集群节点采集进程未返回有效结果')
         batch = json.loads(lines[-1])
         if not all('q'+str(index) in batch for index in range(len(sqls))):
@@ -183,5 +204,7 @@ def _collect_node(instance, kind, previous=None):
         mapped = {key:batch['q'+str(index)] for index,key in enumerate(sqls)}
         result = normalize(instance,kind,mapped,previous)
         return redact(result)
-    except subprocess.TimeoutExpired as error:
-        raise TimeoutError('集群节点采集超过 35 秒') from error
+    finally:
+        if tunnel is not None:
+            with suppress(Exception):
+                tunnel.close()

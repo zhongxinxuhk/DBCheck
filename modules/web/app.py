@@ -7782,18 +7782,29 @@ def api_execute_sql():
     if not db_info:
         return jsonify({'error': '数据源不存在'}), 404
 
-    # SSH 隧道：SQL 工作台的查询执行必须经隧道。此处是用户手动查数的入口，
-    # 直连回环会直接报 Connection refused，与巡检结果矛盾。
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, guarded_connection, inspection_lease
     from modules.ssh import apply_tunnel as _apply_tunnel
-    db_info = _apply_tunnel(db_info)
 
     db_type = (db_info.get('db_type', '') or '').lower().replace('oracle_full', 'oracle').replace('_jdbc', '')
     if db_type == 'pg':
         db_type = 'postgresql'
+
+    try:
+        with inspection_lease(db_info, db_type, wait=0):
+            return _api_sql_query_with_lease(db_info, db_type, database, sql, _apply_tunnel, guarded_connection)
+    except DatabaseSessionDeferred as error:
+        return jsonify({'error': str(error)}), 429
+
+
+def _api_sql_query_with_lease(db_info, db_type, database, sql, _apply_tunnel, guarded_connection):
+    db_info = _apply_tunnel(db_info)
     host = db_info.get('host', '')
     port = int(db_info.get('port', 3306))
     user = db_info.get('user', '')
     pwd = db_info.get('password') or ''
+
+    def _guard(c):
+        return guarded_connection(c, db_type, metadata_only=False, total_timeout=30)
 
     try:
         conn = None
@@ -7848,10 +7859,10 @@ def api_execute_sql():
         if db_type in ('mysql', 'tidb', 'mariadb', 'oceanbase', 'tdsqlc_mysql'):
             import pymysql
             db_name = database or 'INFORMATION_SCHEMA'
-            conn = pymysql.connect(
+            conn = _guard(pymysql.connect(
                 host=host, port=port, user=user, password=pwd,
                 database=db_name, charset='utf8mb4', connect_timeout=10
-            )
+            ))
             cursor = conn.cursor(pymysql.cursors.DictCursor)
             cursor.execute(sql)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -7861,10 +7872,10 @@ def api_execute_sql():
         elif db_type in ('postgresql', 'ivorysql', 'halodb', 'kingbase', 'hgdb'):
             import psycopg2
             db_name = database or ('highgo' if db_type == 'hgdb' else ('ivorysql' if db_type == 'ivorysql' else ('halo' if db_type == 'halodb' else 'postgres')))
-            conn = psycopg2.connect(
+            conn = _guard(psycopg2.connect(
                 host=host, port=port, user=user, password=pwd,
                 dbname=db_name, connect_timeout=10
-            )
+            ))
             cursor = conn.cursor()
             cursor.execute(sql)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -7882,7 +7893,7 @@ def api_execute_sql():
             else:
                 dsn = f"{host}:{port}/orcl"
             sysdba = db_info.get('sysdba', False)
-            conn = _connect_oracle_thick_fallback(user, pwd, dsn, sysdba=sysdba)
+            conn = _guard(_connect_oracle_thick_fallback(user, pwd, dsn, sysdba=sysdba))
             cursor = conn.cursor()
             cursor.execute(sql)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -7892,7 +7903,7 @@ def api_execute_sql():
         elif db_type == 'sqlserver':
             conn_str = _build_sqlserver_conn_str(host, port, user, pwd, database=database, timeout=10)
             import pyodbc
-            conn = pyodbc.connect(conn_str)
+            conn = _guard(pyodbc.connect(conn_str))
             cursor = conn.cursor()
             cursor.execute(sql)
             columns = [col[0] for col in cursor.description] if cursor.description else []
@@ -7901,7 +7912,7 @@ def api_execute_sql():
 
         elif db_type == 'dm':
             import dmPython
-            conn = dmPython.connect(user=user, password=pwd, server=host, port=port)
+            conn = _guard(dmPython.connect(user=user, password=pwd, server=host, port=port))
             cursor = conn.cursor()
             cursor.execute(sql)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -7910,7 +7921,7 @@ def api_execute_sql():
 
         elif db_type == 'yashandb':
             import yasdb
-            conn = yasdb.connect(host=host, port=int(port), user=user, password=pwd)
+            conn = _guard(yasdb.connect(host=host, port=int(port), user=user, password=pwd))
             cursor = conn.cursor()
             cursor.execute(sql)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -7920,7 +7931,7 @@ def api_execute_sql():
         elif db_type == 'db2':
             from plugins.available.db2_jdbc.main_plugin import get_connection
             db_name = database or 'testdb'
-            conn = get_connection(host, port, user, pwd, database=db_name)
+            conn = _guard(get_connection(host, port, user, pwd, database=db_name))
             cursor = conn.cursor()
             cursor.execute(sql)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -7930,7 +7941,7 @@ def api_execute_sql():
         elif db_type == 'clickhouse':
             from plugins.available.clickhouse_jdbc.main_plugin import get_connection
             db_name = database or 'default'
-            conn = get_connection(host, int(port), user, pwd, database=db_name)
+            conn = _guard(get_connection(host, int(port), user, pwd, database=db_name))
             cursor = conn.cursor()
             cursor.execute(sql)
             columns = [desc[0] for desc in cursor.description] if cursor.description else []
@@ -8539,19 +8550,31 @@ def api_inspection_execute_sql():
     if not db_info:
         return jsonify({'ok': False, 'error': '数据源不存在'})
 
-    # SSH 隧道：巡检修复 SQL 的执行必须经隧道。巡检发现问题的过程走隧道，
-    # 但「一键修复」若直连回环就会执行失败，形成「能发现、修不了」的断裂。
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, inspection_lease
     from modules.ssh import apply_tunnel as _apply_tunnel
-    db_info = _apply_tunnel(db_info)
 
     db_type = db_info.get('db_type', '').lower().replace('oracle_full', 'oracle').replace('_jdbc', '')
     datasource_name = db_info.get('name', datasource_id)
+
+    try:
+        with inspection_lease(db_info, db_type, wait=0):
+            return _execute_remediation_sql_with_lease(
+                db_info, db_type, datasource_id, datasource_name, sql, _apply_tunnel
+            )
+    except DatabaseSessionDeferred as error:
+        return jsonify({'ok': False, 'error': str(error)})
+
+
+def _execute_remediation_sql_with_lease(db_info, db_type, datasource_id, datasource_name, sql, _apply_tunnel):
+    db_info = _apply_tunnel(db_info)
 
     # 4. 执行 SQL
     start_time = time.time()
     affected = 0
     status = 'success'
     error_msg = None
+    conn = None
+    cursor = None
 
     try:
         def _split_sql(sql_str):
@@ -8743,6 +8766,17 @@ def api_inspection_execute_sql():
         _log_sql_execution(datasource_id, datasource_name, sql, affected, exec_time, status, error_msg)
 
         return jsonify({'ok': False, 'error': friendly_msg})
+    finally:
+        if cursor is not None:
+            try:
+                cursor.close()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
 
 @app.route('/api/inspection/sql-logs', methods=['GET'])

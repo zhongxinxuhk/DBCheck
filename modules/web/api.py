@@ -530,6 +530,14 @@ def _execute_inspect(db_type, host, port, user, password, inspector, body, ssh):
             'ssh_tunnel': bool(ssh.get('tunnel', False)),
         }
 
+    from modules.inspection.sql_safety import inspection_lease
+
+    lease_target = dict(db_info, **(ssh_info or {}))
+    with inspection_lease(lease_target, db_type):
+        return _execute_inspect_with_lease(db_type, db_info, ssh_info, inspector, ri)
+
+
+def _execute_inspect_with_lease(db_type, db_info, ssh_info, inspector, ri):
     # SSH 跳板：数据库仅监听远端回环时，必须先把连接落到本地转发端口
     _tunnel = None
     if ssh_info and ssh_info.get('ssh_host') and ssh_info.get('ssh_tunnel', False):

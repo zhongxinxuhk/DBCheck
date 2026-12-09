@@ -273,25 +273,30 @@ def execute_instance_query(
     if kind is None:
         return {"ok": False, "error": f"不支持的数据库类型: {db_type}"}
 
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, inspection_lease
+
     t0 = time.time()
     try:
-        if kind == "oracledb":
-            cols, rows = _exec_oracledb(db_info, sql, limit)
-        elif kind == "pymysql":
-            cols, rows = _exec_pymysql(db_info, sql, limit)
-        elif kind == "psycopg":
-            cols, rows = _exec_psycopg(db_info, sql, limit)
-        elif kind == "pyodbc":
-            cols, rows = _exec_pyodbc(db_info, sql, limit,
-                                      database=db_info.get("database", ""))
-        elif kind == "dm":
-            cols, rows = _exec_dm(db_info, sql, limit)
-        elif kind == "yasdb":
-            cols, rows = _exec_yasdb(db_info, sql, limit)
-        elif kind == "plugin":
-            cols, rows = _exec_plugin(db_info, sql, limit, plugin)
-        else:
-            return {"ok": False, "error": f"未实现的执行器: {kind}"}
+        with inspection_lease(db_info, db_type, wait=0):
+            if kind == "oracledb":
+                cols, rows = _exec_oracledb(db_info, sql, limit)
+            elif kind == "pymysql":
+                cols, rows = _exec_pymysql(db_info, sql, limit)
+            elif kind == "psycopg":
+                cols, rows = _exec_psycopg(db_info, sql, limit)
+            elif kind == "pyodbc":
+                cols, rows = _exec_pyodbc(db_info, sql, limit,
+                                          database=db_info.get("database", ""))
+            elif kind == "dm":
+                cols, rows = _exec_dm(db_info, sql, limit)
+            elif kind == "yasdb":
+                cols, rows = _exec_yasdb(db_info, sql, limit)
+            elif kind == "plugin":
+                cols, rows = _exec_plugin(db_info, sql, limit, plugin)
+            else:
+                return {"ok": False, "error": f"未实现的执行器: {kind}"}
+    except DatabaseSessionDeferred as e:
+        return {"ok": False, "error": str(e)}
     except Exception as e:
         return {"ok": False, "error": f"{type(e).__name__}: {e}"}
 
