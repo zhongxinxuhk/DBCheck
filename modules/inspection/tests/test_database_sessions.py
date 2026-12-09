@@ -110,3 +110,47 @@ def test_mysql_reuses_session_and_closes_failed_authentication_setup(monkeypatch
     assert failed.conn is None
     partial_connection.close.assert_called_once()
     native_dial.assert_not_called()
+
+
+def test_gbase8a_cancel_sends_kill_query_before_closing_socket(monkeypatch):
+    import pymysql
+
+    executed = []
+    ctrl = Mock()
+    ctrl.cursor.return_value.__enter__ = lambda s: s
+    ctrl.cursor.return_value.__exit__ = lambda s, *a: False
+    ctrl.cursor.return_value.execute.side_effect = executed.append
+    dial = Mock(return_value=ctrl)
+    monkeypatch.setattr(pymysql, 'connect', dial)
+
+    raw_conn = Mock()
+    raw_conn.host = '10.0.0.8'
+    raw_conn.port = 5258
+    raw_conn.user = 'inspector'
+    raw_conn.password = 'secret'
+    raw_conn.ssl = None
+    raw_conn.thread_id.return_value = 4242
+    raw_conn.cancel = None
+
+    raw_cur = Mock()
+    raw_cur.cancel = None
+    raw_cur.stmt = None
+    raw_cur._prep = None
+
+    guarded = sql_safety.InspectionConnection(raw_conn, 'gbase8a')
+    cursor = sql_safety.InspectionCursor(raw_cur, guarded)
+    cursor._cancel()
+
+    assert executed == ['KILL QUERY 4242']
+    ctrl.close.assert_called_once()
+    raw_conn.close.assert_called_once()
+
+
+def test_gbase8a_connection_endpoint_matches_inspection_endpoint_ssh_rule():
+    from modules.db_types.gbase8a_connections import connection_endpoint
+
+    host_only_ssh = {'host': '127.0.0.1', 'port': 5258, 'ssh_host': 'bastion.example', 'ssh_tunnel': False}
+    assert connection_endpoint(host_only_ssh) == ('127.0.0.1', 5258)
+
+    tunneled = {'host': '[::1]', 'ssh_host': 'bastion.example.', 'ssh_tunnel': True}
+    assert connection_endpoint(tunneled) == ('bastion.example', 0)

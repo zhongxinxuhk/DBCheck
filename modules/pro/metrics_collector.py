@@ -463,7 +463,11 @@ class MetricsCollector:
         t = self._query_timeout()  # 查询/语句硬超时（秒）
         if db_type=='gbase8a':
             from modules.db_types.compatibility import connect_gbase8a
-            return connect_gbase8a(inst)
+            options = dict(inst)
+            options.update(database='', virtual_cluster='', schema='',
+                           connect_timeout=min(CONNECT_TIMEOUT, t),
+                           read_timeout=t, write_timeout=t)
+            return connect_gbase8a(options)
         if db_type in ('mysql', 'tidb', 'oceanbase'):
             import pymysql
             db_name = inst.get('database')
@@ -1669,6 +1673,7 @@ class MetricsCollector:
         """Run database connection and metric sampling with a process timeout."""
         import subprocess as _sp
         from modules.core import paths
+        from modules.core.proc_registry import kill_process_tree, register_proc, unregister_proc
 
         profile = connection_profile(inst)
         payload = {'db_type': profile['db_type'], 'db_info': profile}
@@ -1683,18 +1688,36 @@ class MetricsCollector:
         env = os.environ.copy()
         env['DBCheck_NO_GEVENT_PATCH'] = '1'
         env['PYTHONIOENCODING'] = 'utf-8'
+        creation = ({'creationflags': _sp.CREATE_NO_WINDOW | _sp.CREATE_NEW_PROCESS_GROUP}
+                    if os.name == 'nt' else {'start_new_session': True})
 
         try:
-            proc = _sp.run(
-                cmd, input=raw.encode('utf-8'), capture_output=True,
-                timeout=METRICS_SUBPROC_TIMEOUT, env=env, cwd=str(paths.PROJECT_ROOT),
+            proc = _sp.Popen(
+                cmd, stdin=_sp.PIPE, stdout=_sp.PIPE, stderr=_sp.PIPE,
+                env=env, cwd=str(paths.PROJECT_ROOT), **creation,
             )
-        except _sp.TimeoutExpired:
-            return {'available': False, 'error': 'metrics subprocess timeout'}
         except Exception as e:  # noqa: BLE001
             return {'available': False, 'error': 'metrics spawn failed: %s' % str(e)[:200]}
 
-        out = (proc.stdout or b'').decode('utf-8', errors='replace').strip()
+        register_proc(proc)
+        try:
+            stdout_bytes, _ = proc.communicate(input=raw.encode('utf-8'), timeout=METRICS_SUBPROC_TIMEOUT)
+        except _sp.TimeoutExpired:
+            kill_process_tree(proc)
+            try:
+                proc.wait(timeout=5)
+            except Exception:
+                pass
+            return {'available': False, 'error': 'metrics subprocess timeout'}
+        except Exception as e:  # noqa: BLE001
+            kill_process_tree(proc)
+            return {'available': False, 'error': 'metrics spawn failed: %s' % str(e)[:200]}
+        finally:
+            if proc.poll() is None:
+                kill_process_tree(proc)
+            unregister_proc(proc)
+
+        out = (stdout_bytes or b'').decode('utf-8', errors='replace').strip()
         # 插件会向 stdout 打印 [Oracle JDBC] 调试信息；结构化结果在最后一行（以 { 开头）。
         for ln in reversed(out.splitlines()):
             ln = ln.strip()
@@ -1774,6 +1797,9 @@ class MetricsCollector:
                 started = time.perf_counter()
                 conn = self._connect(inst)
                 if conn is not None:
+                    if db_type not in ('mongodb', 'redis', 'redis-cluster'):
+                        from modules.inspection.sql_safety import guarded_connection
+                        conn = guarded_connection(conn, db_type, total_timeout=self._query_timeout() * 2)
                     if db_type == 'gbase8a':
                         snapshot.update(available=True, latency_source='db_connect',
                                         latency_ms=round((time.perf_counter() - started) * 1000, 2))

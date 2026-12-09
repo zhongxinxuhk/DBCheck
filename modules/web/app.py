@@ -6936,15 +6936,22 @@ def api_ds_databases(ds_id):
     if not inst:
         return jsonify({'error': f'数据源不存在: {ds_id}'}), 404
 
-    # SSH 隧道：库列表同样必须经隧道。数据库填 127.0.0.1 表示「仅监听 SSH
-    # 主机回环」（Navicat 式隧道语义），此处若直连巡检机自身回环必然被拒，
-    # 而巡检走隧道正常 → 表现为「巡检通过、库列表打不开」的功能分裂。
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, inspection_lease
     from modules.ssh import apply_tunnel as _apply_tunnel
-    inst = _apply_tunnel(inst)
 
     db_type = inst.get('db_type', '').lower().replace('oracle_full', 'oracle').replace('_jdbc', '')
     if db_type == 'pg':
         db_type = 'postgresql'
+
+    try:
+        with inspection_lease(inst, db_type, wait=0):
+            return _api_ds_databases_with_lease(inst, db_type, _apply_tunnel)
+    except DatabaseSessionDeferred as error:
+        return jsonify({'error': str(error), 'db_type': db_type}), 429
+
+
+def _api_ds_databases_with_lease(inst, db_type, _apply_tunnel):
+    inst = _apply_tunnel(inst)
     host     = inst.get('host', '')
     port     = int(inst.get('port', 3306))
     user     = inst.get('user', '')
@@ -6953,7 +6960,32 @@ def api_ds_databases(ds_id):
 
     try:
         databases = []
-        if db_type == 'oceanbase':
+        if db_type == 'gbase8a':
+            from modules.db_types.compatibility import connect_gbase8a
+            from modules.inspection.sql_safety import guarded_connection
+
+            conn = guarded_connection(
+                connect_gbase8a(dict(
+                    inst, host=host, port=port, user=user, password=pwd,
+                    database='', virtual_cluster=inst.get('database') or '', schema='',
+                    connect_timeout=min(5, timeout), read_timeout=timeout, write_timeout=timeout,
+                )),
+                'gbase8a',
+                total_timeout=timeout + 5,
+            )
+            try:
+                cur = conn.cursor()
+                try:
+                    cur.execute("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA ORDER BY SCHEMA_NAME")
+                    databases = [r[0] for r in cur.fetchall()]
+                except Exception:
+                    cur.execute("SHOW DATABASES")
+                    databases = [r[0] for r in cur.fetchall()]
+                finally:
+                    cur.close()
+            finally:
+                conn.close()
+        elif db_type == 'oceanbase':
             import pymysql
             _ob_tenant = inst.get('tenant', '') or ''
             _ob_user = user + '@' + _ob_tenant if _ob_tenant else user
@@ -7179,14 +7211,22 @@ def api_ds_objects(ds_id):
     if not inst:
         return jsonify({'error': f'数据源不存在: {ds_id}'}), 404
 
-    # SSH 隧道：表/视图列表与库列表同属连接层，必须共用同一入口，
-    # 否则库列表能开、点进去取对象又直连回环被拒。
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, inspection_lease
     from modules.ssh import apply_tunnel as _apply_tunnel
-    inst = _apply_tunnel(inst)
 
     db_type = inst.get('db_type', '').lower().replace('oracle_full', 'oracle').replace('_jdbc', '')
     if db_type == 'pg':
         db_type = 'postgresql'
+
+    try:
+        with inspection_lease(inst, db_type, wait=0):
+            return _api_ds_objects_with_lease(inst, db_type, database, _apply_tunnel)
+    except DatabaseSessionDeferred as error:
+        return jsonify({'error': str(error), 'db_type': db_type}), 429
+
+
+def _api_ds_objects_with_lease(inst, db_type, database, _apply_tunnel):
+    inst = _apply_tunnel(inst)
     host    = inst.get('host', '')
     port    = int(inst.get('port', 3306))
     user    = inst.get('user', '')
@@ -7195,7 +7235,39 @@ def api_ds_objects(ds_id):
 
     try:
         tables, views = [], []
-        if db_type == 'oceanbase':
+        if db_type == 'gbase8a':
+            import re as _re
+            from modules.db_types.compatibility import connect_gbase8a
+            from modules.inspection.sql_safety import guarded_connection
+
+            if not _re.fullmatch(r'[A-Za-z0-9_$]{1,64}', database or ''):
+                return jsonify({'error': 'GBase 8a 库名格式无效', 'db_type': db_type}), 400
+            conn = guarded_connection(
+                connect_gbase8a(dict(
+                    inst, host=host, port=port, user=user, password=pwd,
+                    database='', virtual_cluster=inst.get('database') or '', schema='',
+                    connect_timeout=min(5, timeout), read_timeout=timeout, write_timeout=timeout,
+                )),
+                'gbase8a',
+                total_timeout=timeout + 5,
+            )
+            try:
+                cur = conn.cursor()
+                try:
+                    cur.execute(
+                        f"SELECT TABLE_NAME, TABLE_TYPE FROM INFORMATION_SCHEMA.TABLES "
+                        f"WHERE TABLE_SCHEMA = '{database}' ORDER BY TABLE_NAME"
+                    )
+                    for row in cur.fetchall():
+                        if row[1] == 'BASE TABLE':
+                            tables.append(row[0])
+                        elif row[1] == 'VIEW':
+                            views.append(row[0])
+                finally:
+                    cur.close()
+            finally:
+                conn.close()
+        elif db_type == 'oceanbase':
             import pymysql
             _ob_tenant = inst.get('tenant', '') or ''
             _ob_user = user + '@' + _ob_tenant if _ob_tenant else user

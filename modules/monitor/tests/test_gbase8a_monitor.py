@@ -207,3 +207,82 @@ def test_monitor_worker_uses_bounded_fetch_and_rejects_large_results(monkeypatch
     assert result['q0']['rows'] == []
     assert f'{cli.MAX_QUERY_ROWS} 行' in result['q0']['error']
     assert result['q1'] == {'rows': [{'count': 1}], 'error': None}
+
+
+def test_monitor_batch_enables_inspection_safe_guard(monkeypatch):
+    from modules.monitor import engine as engine_module
+
+    captured = {}
+
+    def fake_worker(payload, timeout):
+        captured.update(payload)
+        return {'q0': {'rows': [{'ok': 1}], 'error': None}}
+
+    monkeypatch.setattr(engine_module, 'run_monitor_worker', fake_worker)
+    res = MonitorEngine._run_monitor_batch(
+        {'id': 'i1', 'host': 'db.example', 'port': 5258},
+        'gbase8a',
+        ['SELECT 1'],
+        15,
+        native=True,
+    )
+    assert captured['inspection_safe'] is True
+    assert res['SELECT 1'] == [{'ok': 1}]
+
+
+def test_sscursor_does_not_drain_on_truncation(monkeypatch):
+    from modules.monitor import jdbc_collect_cli as cli
+
+    drained = []
+
+    class SSCursor:
+        description = [('id',)]
+        _result = object()
+
+        def execute(self, sql):
+            pass
+
+        def fetchmany(self, limit):
+            return [(i,) for i in range(limit)]
+
+        def close(self):
+            if self._result is not None:
+                drained.append(True)
+
+    class Connection:
+        closed = False
+
+        def cursor(self):
+            return SSCursor()
+
+        def close(self):
+            self.closed = True
+
+    conn = Connection()
+    monkeypatch.setattr(MonitorEngine, '_create_connection', lambda *args: conn)
+    result = cli._collect({
+        'db_type': 'gbase8a', 'native_sql': True, 'inspection_safe': True,
+        'source': {'host': 'db.example', 'port': 5258, 'db_type': 'gbase8a'},
+        'queries': ['SELECT id FROM information_schema.PROCESSLIST'],
+    })
+    assert drained == []
+    assert conn.closed is True
+    assert result['q0']['error'] is not None
+
+
+def test_metrics_collector_gbase8a_clears_vc_and_schema(monkeypatch):
+    from modules.pro.metrics_collector import MetricsCollector
+
+    captured = {}
+    monkeypatch.setattr('modules.db_types.compatibility.connect_gbase8a',
+                        lambda opts: captured.update(opts) or 'conn')
+    mc = MetricsCollector(db_path=':memory:')
+    res = mc._connect({
+        'db_type': 'gbase8a', 'host': 'db.example', 'port': 5258,
+        'user': 'u', 'password': 'p', 'database': 'vc1',
+        'virtual_cluster': 'vc1', 'schema': 'biz',
+    })
+    assert res == 'conn'
+    assert captured['database'] == ''
+    assert captured['virtual_cluster'] == ''
+    assert captured['schema'] == ''

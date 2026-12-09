@@ -68,6 +68,9 @@ def _collect(inst: dict, db_type: str) -> dict:
                     'latency_source': 'tcp_probe'}
         if tunneled and db_type == 'mongodb':
             conn.admin.command('ping')
+        if db_type not in ('mongodb', 'redis', 'redis-cluster'):
+            from modules.inspection.sql_safety import guarded_connection
+            conn = guarded_connection(conn, db_type, total_timeout=30)
         connect_ms = round((time.perf_counter() - started) * 1000, 2) if tunneled else None
         metrics = collector._collect_deep(db_type, conn)
         if not isinstance(metrics, dict):
