@@ -1175,6 +1175,41 @@ def run_inspection_task(task_id, db_info, inspector_name, template_id=None, chap
     )
 
 
+def _open_analysis_connection(db_info, db_type):
+    """Open a bounded, guarded connection for config baseline / index health tasks."""
+    from modules.inspection.sql_safety import guarded_connection
+
+    if db_type == 'mysql':
+        import pymysql
+        conn = pymysql.connect(
+            host=db_info['host'], port=int(db_info['port']),
+            user=db_info['user'], password=db_info['password'],
+            charset='utf8mb4', connect_timeout=10,
+        )
+        db_label = 'MySQL'
+    elif db_type == 'oceanbase':
+        import pymysql
+        conn = pymysql.connect(
+            host=db_info['host'], port=int(db_info.get('port') or 2881),
+            user=db_info['user'], password=db_info['password'],
+            database=db_info.get('database', 'sys'),
+            charset='utf8mb4', connect_timeout=10,
+        )
+        db_label = 'OceanBase'
+    elif db_type in ('pg', 'ivorysql', 'halodb', 'kingbase'):
+        import psycopg2
+        conn = psycopg2.connect(
+            host=db_info['host'], port=int(db_info['port']),
+            user=db_info['user'], password=db_info['password'],
+            database=db_info.get('database', 'postgres'),
+            connect_timeout=10,
+        )
+        db_label = 'IvorySQL' if db_type == 'ivorysql' else ('HaloDB' if db_type == 'halodb' else 'PostgreSQL')
+    else:
+        raise ValueError(f"Unsupported db_type: {db_type}")
+    return guarded_connection(conn, db_type, total_timeout=60), db_label
+
+
 # ── 配置基线检查任务 ────────────────────────────────────────
 def run_config_task(task_id, db_info, output_format='txt'):
     """配置基线检查 Web UI 任务"""
@@ -1197,39 +1232,19 @@ def run_config_task(task_id, db_info, output_format='txt'):
         os.makedirs(reports_dir, exist_ok=True)
         timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
 
-        if db_type == 'mysql':
-            import pymysql
-            conn = pymysql.connect(
-                host=db_info['host'], port=int(db_info['port']),
-                user=db_info['user'], password=db_info['password'],
-                charset='utf8mb4'
-            )
-            db_label = 'MySQL'
-        elif db_type == 'oceanbase':
-            import pymysql
-            conn = pymysql.connect(
-                host=db_info['host'], port=int(db_info.get('port') or 2881),
-                user=db_info['user'], password=db_info['password'],
-                database=db_info.get('database', 'sys'),
-                charset='utf8mb4'
-            )
-            db_label = 'OceanBase'
-        elif db_type in ('pg', 'ivorysql', 'halodb', 'kingbase'):
-            import psycopg2
-            conn = psycopg2.connect(
-                host=db_info['host'], port=int(db_info['port']),
-                user=db_info['user'], password=db_info['password'],
-                database=db_info.get('database', 'postgres')
-            )
-            db_label = 'IvorySQL' if db_type == 'ivorysql' else ('HaloDB' if db_type == 'halodb' else 'PostgreSQL')
-        else:
-            raise ValueError(f"Unsupported db_type: {db_type}")
-
-        _emit('log', {'msg': f"[{_ts()}] Connected to {db_label}, analyzing configuration..."})
-
+        from modules.inspection.sql_safety import inspection_lease
         from modules.inspection.config_baseline import get_config_baseline, format_config_baseline_report
-        report = get_config_baseline(db_type, conn)
-        conn.close()
+
+        with inspection_lease(db_info, db_type):
+            conn, db_label = _open_analysis_connection(db_info, db_type)
+            try:
+                _emit('log', {'msg': f"[{_ts()}] Connected to {db_label}, analyzing configuration..."})
+                report = get_config_baseline(db_type, conn)
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
         _emit('log', {'msg': f"[{_ts()}] Generating {output_format.upper()} report..."})
 
@@ -1288,39 +1303,19 @@ def run_index_task(task_id, db_info, output_format='txt'):
         os.makedirs(reports_dir, exist_ok=True)
         timestamp = datetime.datetime.now().strftime('%Y%m%d_%H%M%S')
 
-        if db_type == 'mysql':
-            import pymysql
-            conn = pymysql.connect(
-                host=db_info['host'], port=int(db_info['port']),
-                user=db_info['user'], password=db_info['password'],
-                charset='utf8mb4'
-            )
-            db_label = 'MySQL'
-        elif db_type == 'oceanbase':
-            import pymysql
-            conn = pymysql.connect(
-                host=db_info['host'], port=int(db_info.get('port') or 2881),
-                user=db_info['user'], password=db_info['password'],
-                database=db_info.get('database', 'sys'),
-                charset='utf8mb4'
-            )
-            db_label = 'OceanBase'
-        elif db_type in ('pg', 'ivorysql', 'halodb', 'kingbase'):
-            import psycopg2
-            conn = psycopg2.connect(
-                host=db_info['host'], port=int(db_info['port']),
-                user=db_info['user'], password=db_info['password'],
-                database=db_info.get('database', 'postgres')
-            )
-            db_label = 'IvorySQL' if db_type == 'ivorysql' else ('HaloDB' if db_type == 'halodb' else 'PostgreSQL')
-        else:
-            raise ValueError(f"Unsupported db_type: {db_type}")
-
-        _emit('log', {'msg': f"[{_ts()}] Connected to {db_label}, analyzing indexes..."})
-
+        from modules.inspection.sql_safety import inspection_lease
         from modules.inspection.index_health import get_index_health, format_index_health_report
-        report = get_index_health(db_type, conn)
-        conn.close()
+
+        with inspection_lease(db_info, db_type):
+            conn, db_label = _open_analysis_connection(db_info, db_type)
+            try:
+                _emit('log', {'msg': f"[{_ts()}] Connected to {db_label}, analyzing indexes..."})
+                report = get_index_health(db_type, conn)
+            finally:
+                try:
+                    conn.close()
+                except Exception:
+                    pass
 
         _emit('log', {'msg': f"[{_ts()}] Generating {output_format.upper()} report..."})
 
@@ -9604,232 +9599,253 @@ def _resolve_inspection_candidates(db_name: str, db_type: str):
 
 def execute_simple_query(db_info: dict, db_type: str, scope: str) -> str:
     """执行简单查询，返回格式化文本"""
+    from modules.inspection.sql_safety import DatabaseSessionDeferred, guarded_connection, inspection_lease
+
     results = []
+    conn = None
+    cur = None
 
     try:
-        if db_type == 'mysql':
-            import pymysql
-            conn = pymysql.connect(
-                host=db_info.get('host', ''),
-                port=int(db_info.get('port', 3306)),
-                user=db_info.get('user', ''),
-                password=db_info.get('password', ''),
-                charset='utf8mb4',
-                connect_timeout=10
-            )
-            cur = conn.cursor()
-
-            if scope == 'connection_count':
-                cur.execute("SHOW STATUS LIKE 'Threads_connected'")
-                row = cur.fetchone()
-                results.append(f'当前连接数: {row[1] if row else "未知"}')
-
-                cur.execute("SHOW STATUS LIKE 'Max_used_connections'")
-                row = cur.fetchone()
-                results.append(f'历史最大连接数: {row[1] if row else "未知"}')
-
-                cur.execute("SHOW VARIABLES LIKE 'max_connections'")
-                row = cur.fetchone()
-                results.append(f'最大连接数限制: {row[1] if row else "未知"}')
-
-            elif scope == 'slow_queries':
-                cur.execute("SHOW GLOBAL VARIABLES LIKE 'slow_query_log'")
-                row = cur.fetchone()
-                results.append(f'慢查询日志: {"开启" if row and row[1] == "ON" else "关闭"}')
-
-                cur.execute("SHOW GLOBAL STATUS LIKE 'Slow_queries'")
-                row = cur.fetchone()
-                results.append(f'慢查询数量: {row[1] if row else "0"}')
-
-                cur.execute("SHOW GLOBAL VARIABLES LIKE 'long_query_time'")
-                row = cur.fetchone()
-                results.append(f'慢查询阈值: {row[1] if row else "10"} 秒')
-
-            elif scope == 'lock_wait':
-                cur.execute("SHOW ENGINE INNODB STATUS")
-                row = cur.fetchone()
-                if row:
-                    status = row[2] if len(row) > 2 else ''
-                    # 提取锁等待信息
-                    import re
-                    lock_match = re.search(r'(\d+) lock struct.*?(\d+) row lock', status, re.I)
-                    if lock_match:
-                        results.append(f'InnoDB 锁结构数: {lock_match.group(1)}')
-                        results.append(f'InnoDB 行锁数: {lock_match.group(2)}')
-                    else:
-                        results.append('未检测到锁等待')
-
-            cur.close()
-            conn.close()
-
-        elif db_type in ('pg', 'ivorysql', 'halodb', 'kingbase'):
-            import psycopg2
-            conn = psycopg2.connect(
-                host=db_info.get('host', ''),
-                port=int(db_info.get('port', 5432)),
-                user=db_info.get('user', ''),
-                password=db_info.get('password', ''),
-                database=db_info.get('database', 'postgres'),
-                connect_timeout=10
-            )
-            cur = conn.cursor()
-
-            if scope == 'connection_count':
-                cur.execute("SELECT count(*) FROM pg_stat_activity WHERE state = 'active'")
-                row = cur.fetchone()
-                results.append(f'当前活跃连接数: {row[0] if row else 0}')
-
-                cur.execute("SELECT setting FROM pg_settings WHERE name = 'max_connections'")
-                row = cur.fetchone()
-                results.append(f'最大连接数限制: {row[0] if row else "未知"}')
-
-                cur.execute("SELECT count(*) FROM pg_stat_activity")
-                row = cur.fetchone()
-                results.append(f'总连接数: {row[0] if row else 0}')
-
-            elif scope == 'slow_queries':
-                cur.execute("SHOW log_min_duration_statement")
-                row = cur.fetchone()
-                results.append(f'慢查询阈值: {row[0] if row else "未设置"}')
-
-            elif scope == 'lock_wait':
-                cur.execute("""SELECT l.pid, l.mode, l.granted, a.datname, a.query
-                                FROM pg_locks l
-                                JOIN pg_stat_activity a ON l.pid = a.pid
-                                WHERE NOT l.granted""")
-                rows = cur.fetchall()
-                if rows:
-                    results.append(f'等待中的锁: {len(rows)} 个')
-                    for row in rows[:5]:
-                        results.append(f'  PID {row[0]}: {row[1]} - {row[3]}')
-                else:
-                    results.append('未检测到锁等待')
-
-            cur.close()
-            conn.close()
-
-        elif db_type == 'oracle':
-            try:
-                import oracledb
-                conn = oracledb.connect(
-                    user=db_info.get('user', ''),
-                    password=db_info.get('password', ''),
-                    host=db_info.get('host', ''),
-                    port=int(db_info.get('port', 1521)),
-                    service_name=db_info.get('service_name') or db_info.get('sid', 'orcl')
+        with inspection_lease(db_info, db_type, wait=0):
+            if db_type == 'mysql':
+                import pymysql
+                conn = guarded_connection(
+                    pymysql.connect(
+                        host=db_info.get('host', ''),
+                        port=int(db_info.get('port', 3306)),
+                        user=db_info.get('user', ''),
+                        password=db_info.get('password', ''),
+                        charset='utf8mb4',
+                        connect_timeout=10
+                    ),
+                    db_type,
+                    total_timeout=20,
                 )
                 cur = conn.cursor()
 
                 if scope == 'connection_count':
-                    cur.execute("SELECT count(*) FROM v$session WHERE status = 'ACTIVE'")
+                    cur.execute("SHOW STATUS LIKE 'Threads_connected'")
                     row = cur.fetchone()
-                    results.append(f'当前活跃会话数: {row[0] if row else 0}')
+                    results.append(f'当前连接数: {row[1] if row else "未知"}')
 
-                    cur.execute("SELECT value FROM v$parameter WHERE name = 'sessions'")
+                    cur.execute("SHOW STATUS LIKE 'Max_used_connections'")
                     row = cur.fetchone()
-                    results.append(f'最大会话数限制: {row[0] if row else "未知"}')
+                    results.append(f'历史最大连接数: {row[1] if row else "未知"}')
+
+                    cur.execute("SHOW VARIABLES LIKE 'max_connections'")
+                    row = cur.fetchone()
+                    results.append(f'最大连接数限制: {row[1] if row else "未知"}')
+
+                elif scope == 'slow_queries':
+                    cur.execute("SHOW GLOBAL VARIABLES LIKE 'slow_query_log'")
+                    row = cur.fetchone()
+                    results.append(f'慢查询日志: {"开启" if row and row[1] == "ON" else "关闭"}')
+
+                    cur.execute("SHOW GLOBAL STATUS LIKE 'Slow_queries'")
+                    row = cur.fetchone()
+                    results.append(f'慢查询数量: {row[1] if row else "0"}')
+
+                    cur.execute("SHOW GLOBAL VARIABLES LIKE 'long_query_time'")
+                    row = cur.fetchone()
+                    results.append(f'慢查询阈值: {row[1] if row else "10"} 秒')
 
                 elif scope == 'lock_wait':
-                    cur.execute("""SELECT s.sid, s.serial#, l.type, l.lmode, l.request
-                                    FROM v$session s, v$lock l
-                                    WHERE s.sid = l.sid AND l.request > 0""")
+                    cur.execute("SHOW ENGINE INNODB STATUS")
+                    row = cur.fetchone()
+                    if row:
+                        status = row[2] if len(row) > 2 else ''
+                        # 提取锁等待信息
+                        import re
+                        lock_match = re.search(r'(\d+) lock struct.*?(\d+) row lock', status, re.I)
+                        if lock_match:
+                            results.append(f'InnoDB 锁结构数: {lock_match.group(1)}')
+                            results.append(f'InnoDB 行锁数: {lock_match.group(2)}')
+                        else:
+                            results.append('未检测到锁等待')
+
+            elif db_type in ('pg', 'ivorysql', 'halodb', 'kingbase'):
+                import psycopg2
+                conn = guarded_connection(
+                    psycopg2.connect(
+                        host=db_info.get('host', ''),
+                        port=int(db_info.get('port', 5432)),
+                        user=db_info.get('user', ''),
+                        password=db_info.get('password', ''),
+                        database=db_info.get('database', 'postgres'),
+                        connect_timeout=10
+                    ),
+                    db_type,
+                    total_timeout=20,
+                )
+                cur = conn.cursor()
+
+                if scope == 'connection_count':
+                    cur.execute("SELECT count(*) FROM pg_stat_activity WHERE state = 'active'")
+                    row = cur.fetchone()
+                    results.append(f'当前活跃连接数: {row[0] if row else 0}')
+
+                    cur.execute("SELECT setting FROM pg_settings WHERE name = 'max_connections'")
+                    row = cur.fetchone()
+                    results.append(f'最大连接数限制: {row[0] if row else "未知"}')
+
+                    cur.execute("SELECT count(*) FROM pg_stat_activity")
+                    row = cur.fetchone()
+                    results.append(f'总连接数: {row[0] if row else 0}')
+
+                elif scope == 'slow_queries':
+                    cur.execute("SHOW log_min_duration_statement")
+                    row = cur.fetchone()
+                    results.append(f'慢查询阈值: {row[0] if row else "未设置"}')
+
+                elif scope == 'lock_wait':
+                    cur.execute("""SELECT l.pid, l.mode, l.granted, a.datname, a.query
+                                    FROM pg_locks l
+                                    JOIN pg_stat_activity a ON l.pid = a.pid
+                                    WHERE NOT l.granted""")
                     rows = cur.fetchall()
                     if rows:
                         results.append(f'等待中的锁: {len(rows)} 个')
                         for row in rows[:5]:
-                            results.append(f'  SID {row[0]}: {row[2]} (mode={row[3]})')
+                            results.append(f'  PID {row[0]}: {row[1]} - {row[3]}')
                     else:
                         results.append('未检测到锁等待')
 
-                cur.close()
-                conn.close()
-            except Exception as e:
-                results.append(f'Oracle 连接失败: {e}')
+            elif db_type == 'oracle':
+                try:
+                    import oracledb
+                    conn = guarded_connection(
+                        oracledb.connect(
+                            user=db_info.get('user', ''),
+                            password=db_info.get('password', ''),
+                            host=db_info.get('host', ''),
+                            port=int(db_info.get('port', 1521)),
+                            service_name=db_info.get('service_name') or db_info.get('sid', 'orcl'),
+                            tcp_connect_timeout=10,
+                        ),
+                        db_type,
+                        total_timeout=20,
+                    )
+                    cur = conn.cursor()
 
-        elif db_type == 'dm':
-            try:
-                import dmPython
-                conn = dmPython.connect(
-                    user=db_info.get('user', ''),
-                    password=db_info.get('password', ''),
-                    server=db_info.get('host', ''),
-                    port=int(db_info.get('port', 5236))
+                    if scope == 'connection_count':
+                        cur.execute("SELECT count(*) FROM v$session WHERE status = 'ACTIVE'")
+                        row = cur.fetchone()
+                        results.append(f'当前活跃会话数: {row[0] if row else 0}')
+
+                        cur.execute("SELECT value FROM v$parameter WHERE name = 'sessions'")
+                        row = cur.fetchone()
+                        results.append(f'最大会话数限制: {row[0] if row else "未知"}')
+
+                    elif scope == 'lock_wait':
+                        cur.execute("""SELECT s.sid, s.serial#, l.type, l.lmode, l.request
+                                        FROM v$session s, v$lock l
+                                        WHERE s.sid = l.sid AND l.request > 0""")
+                        rows = cur.fetchall()
+                        if rows:
+                            results.append(f'等待中的锁: {len(rows)} 个')
+                            for row in rows[:5]:
+                                results.append(f'  SID {row[0]}: {row[2]} (mode={row[3]})')
+                        else:
+                            results.append('未检测到锁等待')
+                except Exception as e:
+                    results.append(f'Oracle 连接失败: {e}')
+
+            elif db_type == 'dm':
+                try:
+                    import dmPython
+                    conn = guarded_connection(
+                        dmPython.connect(
+                            user=db_info.get('user', ''),
+                            password=db_info.get('password', ''),
+                            server=db_info.get('host', ''),
+                            port=int(db_info.get('port', 5236))
+                        ),
+                        db_type,
+                        total_timeout=20,
+                    )
+                    cur = conn.cursor()
+
+                    if scope == 'connection_count':
+                        cur.execute("SELECT COUNT(*) FROM V$INSTANCE")
+                        row = cur.fetchone()
+                        results.append(f'达梦实例: {"正常" if row and row[0] > 0 else "异常"}')
+
+                        cur.execute("SELECT COUNT(*) FROM V$SESSIONS")
+                        row = cur.fetchone()
+                        results.append(f'当前会话数: {row[0] if row else 0}')
+                except Exception as e:
+                    results.append(f'达梦连接失败: {e}')
+
+            elif db_type == 'sqlserver':
+                try:
+                    import pyodbc
+                    conn_str = _build_sqlserver_conn_str(
+                        db_info.get('host'), db_info.get('port', 1433),
+                        db_info.get('user', ''), db_info.get('password', ''), timeout=10
+                    )
+                    conn = guarded_connection(pyodbc.connect(conn_str, timeout=10), db_type, total_timeout=20)
+                    cur = conn.cursor()
+
+                    if scope == 'connection_count':
+                        cur.execute("SELECT count(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1")
+                        row = cur.fetchone()
+                        results.append(f'当前用户会话数: {row[0] if row else 0}')
+
+                        cur.execute("SELECT value FROM sys.configurations WHERE name = 'user connections'")
+                        row = cur.fetchone()
+                        results.append(f'最大连接数配置: {row[0] if row else "动态"}')
+
+                    elif scope == 'lock_wait':
+                        cur.execute("""SELECT r.session_id, r.blocking_session_id, t.text
+                                        FROM sys.dm_exec_requests r
+                                        CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t
+                                        WHERE r.blocking_session_id > 0""")
+                        rows = cur.fetchall()
+                        if rows:
+                            results.append(f'阻塞会话: {len(rows)} 个')
+                            for row in rows[:5]:
+                                results.append(f'  Session {row[0]} 被 {row[1]} 阻塞')
+                        else:
+                            results.append('未检测到阻塞')
+                except Exception as e:
+                    results.append(f'SQL Server 连接失败: {e}')
+
+            elif db_type == 'tidb':
+                import pymysql
+                conn = guarded_connection(
+                    pymysql.connect(
+                        host=db_info.get('host', ''),
+                        port=int(db_info.get('port', 4000)),
+                        user=db_info.get('user', ''),
+                        password=db_info.get('password', ''),
+                        charset='utf8mb4',
+                        connect_timeout=10
+                    ),
+                    db_type,
+                    total_timeout=20,
                 )
                 cur = conn.cursor()
 
                 if scope == 'connection_count':
-                    cur.execute("SELECT COUNT(*) FROM V$INSTANCE")
+                    cur.execute("SHOW STATUS LIKE 'Threads_connected'")
                     row = cur.fetchone()
-                    results.append(f'达梦实例: {"正常" if row and row[0] > 0 else "异常"}')
+                    results.append(f'当前连接数: {row[1] if row else "未知"}')
 
-                    cur.execute("SELECT COUNT(*) FROM V$SESSIONS")
-                    row = cur.fetchone()
-                    results.append(f'当前会话数: {row[0] if row else 0}')
-
-                cur.close()
-                conn.close()
-            except Exception as e:
-                results.append(f'达梦连接失败: {e}')
-
-        elif db_type == 'sqlserver':
-            try:
-                import pyodbc
-                conn_str = _build_sqlserver_conn_str(
-                    db_info.get('host'), db_info.get('port', 1433),
-                    db_info.get('user', ''), db_info.get('password', ''), timeout=10
-                )
-                conn = pyodbc.connect(conn_str, timeout=10)
-                cur = conn.cursor()
-
-                if scope == 'connection_count':
-                    cur.execute("SELECT count(*) FROM sys.dm_exec_sessions WHERE is_user_process = 1")
-                    row = cur.fetchone()
-                    results.append(f'当前用户会话数: {row[0] if row else 0}')
-
-                    cur.execute("SELECT value FROM sys.configurations WHERE name = 'user connections'")
-                    row = cur.fetchone()
-                    results.append(f'最大连接数配置: {row[0] if row else "动态"}')
-
-                elif scope == 'lock_wait':
-                    cur.execute("""SELECT r.session_id, r.blocking_session_id, t.text
-                                    FROM sys.dm_exec_requests r
-                                    CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t
-                                    WHERE r.blocking_session_id > 0""")
-                    rows = cur.fetchall()
-                    if rows:
-                        results.append(f'阻塞会话: {len(rows)} 个')
-                        for row in rows[:5]:
-                            results.append(f'  Session {row[0]} 被 {row[1]} 阻塞')
-                    else:
-                        results.append('未检测到阻塞')
-
-                cur.close()
-                conn.close()
-            except Exception as e:
-                results.append(f'SQL Server 连接失败: {e}')
-
-        elif db_type == 'tidb':
-            import pymysql
-            conn = pymysql.connect(
-                host=db_info.get('host', ''),
-                port=int(db_info.get('port', 4000)),
-                user=db_info.get('user', ''),
-                password=db_info.get('password', ''),
-                charset='utf8mb4',
-                connect_timeout=10
-            )
-            cur = conn.cursor()
-
-            if scope == 'connection_count':
-                cur.execute("SHOW STATUS LIKE 'Threads_connected'")
-                row = cur.fetchone()
-                results.append(f'当前连接数: {row[1] if row else "未知"}')
-
-            cur.close()
-            conn.close()
-
+    except DatabaseSessionDeferred as e:
+        results.append(str(e))
     except Exception as e:
         results.append(f'查询执行失败: {e}')
+    finally:
+        if cur is not None:
+            try:
+                cur.close()
+            except Exception:
+                pass
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
 
     if not results:
         return '未获取到数据'
