@@ -1,7 +1,7 @@
 {
   "repository": "https://github.com/fiyo/DBCheck.git",
   "branch": "main",
-  "last_commit": "cc62d0e7d6342dccbcec799ccbd55f88a3b1fb1e",
+  "last_commit": "e486a6e3fdd093fdf86f115c176e516a0eb4aa56",
   "deferred": {
     "modules/entrypoints/main_oracle_full.py": "9f31de19683dc0f267ef8ca06c4acf1ed8aff1d7",
     "modules/ingest/drivers.py": "20e351f7548ed793c4afe160eb9714bc076b01b7",
