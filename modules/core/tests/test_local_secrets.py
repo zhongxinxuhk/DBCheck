@@ -138,6 +138,28 @@ def test_jdbc_url_is_encrypted_at_rest_but_plain_for_inspection(isolated_paths):
     exported = manager.export_json()
     assert "jdbc_url" not in exported["instances"][0]
 
+    # An omitted URL preserves the override. Explicit clearing switches to structured fields.
+    assert manager.update_instance("inst-jdbc", {"name": "renamed"})["ok"]
+    assert manager.get_instance_decrypted("inst-jdbc")["jdbc_url"] == jdbc_url
+    assert manager.update_instance("inst-jdbc", {"jdbc_url": "", "host": "new.example"})["ok"]
+    updated = manager.get_instance_decrypted("inst-jdbc")
+    assert updated["jdbc_url"] == ""
+    assert updated["host"] == "new.example"
+    assert updated["password"] == "tiger-password"
+
+
+@pytest.mark.parametrize("message", ["用户 'fixture' 登录失败", "Login failed for user 'fixture'", "18456"])
+def test_sqlserver_login_error_hides_credentials_and_url(message):
+    from modules.jdbc_connector import _jdbc_error_result
+
+    _, meta = _jdbc_error_result(
+        "sqlserver_jdbc", Exception(message), "jdbc:sqlserver://sample;password=secret", "driver.jar", None
+    )
+    assert "认证阶段" in meta["error"]
+    assert "driver.jar" in meta["error"]
+    for value in ("fixture", "secret", "jdbc:sqlserver"):
+        assert value not in meta["error"]
+
 
 def test_harden_runtime_permissions(isolated_paths):
     if os.name == "nt":

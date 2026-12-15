@@ -7390,6 +7390,10 @@ function formatBytes(bytes) {
   '<div><label style="font-size:12px;color:var(--text-muted);display:block;margin-bottom:4px">' + i18n('webui.pro_ds_label_req') + ' <span style="color:var(--danger)">*</span></label><input id="ds-label" style="width:100%;padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px" placeholder="' + i18n('webui.pro_ds_placeholder_name') + '"></div>' +
 '</div>' +
 '<div style="font-size:12px;font-weight:600;color:var(--accent);margin:14px 0 8px;padding-left:8px;border-left:3px solid var(--accent);letter-spacing:.03em">连接信息</div>' +
+'<details style="margin-bottom:12px"><summary style="cursor:pointer;font-size:13px;color:var(--accent)">使用连接 URL 填写</summary>' +
+  '<div style="display:flex;gap:8px;margin:8px 0"><input type="password" autocomplete="off" aria-label="连接 URL" id="ds-url" style="flex:1;min-width:0;padding:8px;background:var(--surface2);color:var(--text);border:1px solid var(--border);border-radius:8px">' +
+  '<button type="button" class="btn" onclick="applyDatasourceUrl()">解析并填入</button></div>' +
+  '<small style="color:var(--text-muted)">支持单主机 URL 和 JDBC URL。仅覆盖已提供的字段，清除旧 JDBC 地址。密码中的特殊字符请用百分号编码。</small></details>' +
 '<div class="ds-connection-grid">' +
   '<div><label style="font-size:12px;color:var(--text-muted);display:block;margin-bottom:4px">' + i18n('webui.pro_ds_host_req') + '</label><input id="ds-host" style="width:100%;padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px" placeholder="' + i18n('webui.pro_ds_placeholder_host') + '"></div>' +
   '<div><label style="font-size:12px;color:var(--text-muted);display:block;margin-bottom:4px">' + i18n('webui.pro_ds_port_req') + '</label><input id="ds-port" type="number" value="3306" style="width:100%;padding:8px 10px;background:var(--surface2);border:1px solid var(--border);border-radius:8px;color:var(--text);font-size:13px"></div>' +
@@ -7451,7 +7455,7 @@ function formatBytes(bytes) {
                 '</div>' +
               '</div>' +
             '</div>' +
-            '<div id="ds-save-msg" style="margin-top:10px;font-size:12px"></div>' +
+            '<div id="ds-save-msg" style="overflow-wrap:anywhere;margin-top:10px;font-size:12px"></div>' +
             '<div style="display:flex;justify-content:flex-end;gap:10px;margin-top:16px">' +
               '<button class="btn btn-ghost" onclick="document.getElementById(\'datasource-modal-backdrop\').remove()">' + i18n('webui.cancel') + '</button>' +
               '<button class="btn btn-ghost" onclick="testDsConnInModal()">🔗 测试连接</button>' +
@@ -7483,6 +7487,132 @@ function formatBytes(bytes) {
       let _editDsPassword = '';
       let _editDsPort = 0;
       let _editSshPassword = '';
+      // Parse locally. Only the existing structured fields cross the API boundary.
+      function parseDatasourceUrl(raw, type, defaultPort) {
+        const aliases = {
+          pg:['postgresql','postgres'], mysql:['mysql'], mariadb:['mysql'],
+          tidb:['mysql'], tdsqlc_mysql:['mysql'], gbase8a:['mysql','gbase'],
+          oceanbase:['mysql'], kingbase:['kingbase8','postgresql'], ivorysql:['postgresql'],
+          hgdb:['highgo','postgresql'], uxdb:['postgresql'], vastbase:['postgresql','opengauss'],
+          halodb:['postgresql'], gbase:['gbasedbt-sqli','informix-sqli'],
+          sqlserver:['mssql'], sqlserver_jdbc:['sqlserver','mssql'],
+          oracle_jdbc:['oracle'], 'redis-cluster':['redis'], yashandb:['yashan']
+        };
+        const sql = type === 'sqlserver' || type === 'sqlserver_jdbc';
+        const oracle = type === 'oracle' || type === 'oracle_jdbc';
+        const fail = msg => { throw new Error(msg); };
+        let text = raw.trim().replace(/^jdbc:/i,'').replace(/^oracle:thin:@(?:\/\/)?/i,'oracle://');
+        if (/[\s#\\]/.test(text)) fail('请对特殊字符进行 URL 编码');
+        const prefix = /^([\w+-]+):\/\//.exec(text);
+        if (!prefix || ![type,...(aliases[type] || [])].includes(prefix[1].toLowerCase()))
+          fail('URL 协议与所选数据库类型不符');
+        text = text.slice(prefix[0].length);
+        const result = {};
+        const decode = value => {
+          let decoded;
+          try { decoded = decodeURIComponent(value); } catch { fail('URL 编码无效'); }
+          if (/[\x00-\x1f\x7f]/.test(decoded)) fail('URL 含控制字符');
+          return decoded;
+        };
+        const put = (key,value) => {
+          if (Object.hasOwn(result,key)) fail('URL 存在重复参数');
+          result[key] = decode(value);
+        };
+        if (type === 'gbase') {
+          text = text.replace(/:GBASEDBTSERVER=([^;]+);?$/i,'?gbasedbtserver=$1');
+        }
+        const [address, ...params] = text.split(sql ? /[;?&]/ : /[?&]/);
+        const match = /^(?:([^@/]*?)@)?(\[[\da-f:.]+\]|[\w.-]+)(?::(\d+))?(?:([/:])([^/@:]*))?$/i.exec(address);
+        if (!match) fail('请填写单个主机、有效端口和可选库名');
+        const [,auth,host,port,separator,path] = match;
+        if (host.startsWith('[')) {
+          try { new URL('http://' + host); } catch { fail('IPv6 地址无效'); }
+        }
+        result.host = host.replace(/^\[|\]$/g,'');
+        result.port = Number(port ?? defaultPort);
+        if (!Number.isInteger(result.port) || result.port < 1 || result.port > 65535) fail('端口范围为 1–65535');
+        if (auth !== undefined) {
+          const [user,...password] = auth.split(':');
+          if (user) put('user',user);
+          if (password.length) put('password',password.join(':'));
+        }
+        if (separator === ':' && !oracle) fail('请使用 / 分隔库名');
+        if (oracle) result['use-sid'] = separator === ':';
+        if (path) put(oracle ? 'service-name' : 'database',path);
+        const fields = {user:'user',username:'user',password:'password'};
+        if (sql) Object.assign(fields,{databasename:'database',database:'database',encrypt:'encrypt',trustservercertificate:'trust-server-cert'});
+        if (type === 'mongodb') Object.assign(fields,{authsource:'auth-source',replicaset:'replica-set',authmechanism:'auth-mechanism',tls:'tls'});
+        if (type === 'oceanbase') fields.tenant = 'tenant';
+        if (type === 'gbase') fields.gbasedbtserver = 'gbase-server';
+        for (const param of params.filter(Boolean)) {
+          const idx = param.indexOf('=');
+          const name = param.slice(0,idx).toLowerCase();
+          if (idx < 1 || !Object.hasOwn(fields,name)) fail('URL 含不支持的参数，请改用表单配置');
+          const key = fields[name];
+          put(key,param.slice(idx+1));
+          if (['encrypt','trust-server-cert','tls'].includes(key)) {
+            if (!/^(true|false)$/i.test(result[key])) fail('开关参数须为 true 或 false');
+            result[key] = result[key].toLowerCase() === 'true';
+          }
+        }
+        for (const key of ['database','service-name','gbase-server']) {
+          if (result[key] && /[;?&#/\\:]/.test(result[key])) fail('库名或服务名含不支持的分隔符');
+        }
+        if (result.password === '') fail('URL 中的密码为空，请移除密码段或输入密码');
+        if (type === 'redis-cluster') result['redis-seed-nodes'] = host + ':' + result.port;
+        return result;
+      }
+
+      function applyDatasourceUrl() {
+        const el = key => document.getElementById('ds-' + key);
+        const input = el('url');
+        const type = el('db-type').value;
+        const msg = el('save-msg');
+        try {
+          const port = el('db-type').selectedOptions[0]?.dataset.port || window.PORT_MAP[type];
+          const fields = parseDatasourceUrl(input.value,type,port);
+          if (fields.database && el('database-wrap').style.display === 'none') {
+            if (type === 'redis' && fields.database === '0') delete fields.database;
+            else throw new Error('当前类型不支持指定库名，请移除 URL 路径');
+          }
+          for (const [key,value] of Object.entries(fields)) {
+            const field = el(key);
+            if (typeof value === 'boolean') field.checked = value;
+            else field.value = value;
+          }
+          el('jdbc-url').value = '';
+          input.dataset.applied = '1';
+          input.value = '';
+          msg.style.color = 'var(--success)';
+          msg.textContent = '已填入连接信息，请核对其余字段后测试连接';
+          return true;
+        } catch (error) {
+          msg.style.color = 'var(--danger)';
+          msg.textContent = error.message;
+          return false;
+        }
+      }
+
+      function prepareDatasourceForm() {
+        const input = document.getElementById('ds-url');
+        if (input.value && !applyDatasourceUrl()) return false;
+        if (input.dataset.applied && document.getElementById('ds-jdbc-url').value.trim()) {
+          const msg = document.getElementById('ds-save-msg');
+          msg.style.color = 'var(--danger)';
+          msg.textContent = '已从 URL 填入标准字段，请清空单独的 JDBC URL 后继续';
+          return false;
+        }
+        const password = document.getElementById('ds-password');
+        if (password.dataset.decryptFailed && !password.value) {
+          const msg = document.getElementById('ds-save-msg');
+          msg.style.color = 'var(--danger)';
+          msg.textContent = '原密码解密失败，请重新输入密码后再测试或保存';
+          password.focus();
+          return false;
+        }
+        return true;
+      }
+
       function onDsDbTypeChange() {
         const sel = document.getElementById('ds-db-type');
         const dbType = sel.value;
@@ -7494,6 +7624,14 @@ function formatBytes(bytes) {
         const portMap = window.PORT_MAP;
         const userMap = window.USER_MAP;
         document.getElementById('ds-port').value = (defaultPort && parseInt(defaultPort)) || portMap[dbType] || 3306;
+        const urlInput = document.getElementById('ds-url');
+        urlInput.placeholder = dbType.startsWith('sqlserver') ? 'jdbc:sqlserver://host:1433;databaseName=master' :
+          dbType.startsWith('oracle') ? 'jdbc:oracle:thin:@//host:1521/service' :
+          dbType + '://user@host:' + document.getElementById('ds-port').value + '/';
+        if (typeChanged) {
+          urlInput.value = '';
+          document.getElementById('ds-jdbc-url').value = '';
+        }
         const userEl = document.getElementById('ds-user');
         if (typeChanged || !userEl.value) {
           // redis/redis-cluster 用户名默认空（仅 ACL 场景需要），不能用 || 回退到 root
@@ -7553,9 +7691,9 @@ function formatBytes(bytes) {
         var _connModeWrap = document.getElementById('ds-connection-mode-wrap');
         if (_connModeWrap) _connModeWrap.style.display = (dbType === 'sqlserver_jdbc') ? 'block' : 'none';
         var _encryptWrap = document.getElementById('ds-encrypt-wrap');
-        if (_encryptWrap) _encryptWrap.style.display = (dbType === 'sqlserver_jdbc') ? 'block' : 'none';
+        if (_encryptWrap) _encryptWrap.style.display = (dbType === 'sqlserver_jdbc' || dbType === 'sqlserver') ? 'block' : 'none';
         var _trustWrap = document.getElementById('ds-trust-server-cert-wrap');
-        if (_trustWrap) _trustWrap.style.display = (dbType === 'sqlserver_jdbc') ? 'block' : 'none';
+        if (_trustWrap) _trustWrap.style.display = (dbType === 'sqlserver_jdbc' || dbType === 'sqlserver') ? 'block' : 'none';
         // 选择 SQL Server (JDBC) 类型时连接模式默认 jdbc（编辑已有实例时由后续回填逻辑覆盖为原值）
         if (dbType === 'sqlserver_jdbc') {
           var _cm = document.getElementById('ds-connection-mode');
@@ -7681,6 +7819,7 @@ function formatBytes(bytes) {
       }
 
       async function testDsConnInModal() {
+        if (!prepareDatasourceForm()) return;
         const msgEl = document.getElementById('ds-save-msg');
         const dbType = document.getElementById('ds-db-type').value;
         const host = document.getElementById('ds-host').value.trim();
@@ -7743,6 +7882,7 @@ function formatBytes(bytes) {
       }
 
       async function saveDatasource() {
+        if (!prepareDatasourceForm()) return;
         const msgEl = document.getElementById('ds-save-msg');
         const editId = _editingDatasourceId || document.getElementById('ds-edit-id')?.value || '';
         const payload = {
@@ -7754,6 +7894,7 @@ function formatBytes(bytes) {
           password: document.getElementById('ds-password').value || undefined,
           group: document.getElementById('ds-group').value.trim() || 'default',
         };
+        if (document.getElementById('ds-url').dataset.applied) payload.jdbc_url = '';
         const sshOn = document.getElementById('ds-ssh-section')?.style.display !== 'none';
         payload.ssh_enabled = sshOn ? 1 : 0;
         payload.ssh_host = sshOn ? document.getElementById('ds-ssh-host').value.trim() : '';
@@ -7775,6 +7916,8 @@ function formatBytes(bytes) {
           // sqlserver_jdbc 类型连接模式缺省必须为 'jdbc'，否则静默变 'odbc' 走 pyodbc 报 ODBC 错误
           const cm = document.getElementById('ds-connection-mode')?.value || (payload.db_type === 'sqlserver_jdbc' ? 'jdbc' : 'odbc');
           payload.connection_mode = cm;
+        }
+        if (['sqlserver','sqlserver_jdbc'].includes(payload.db_type)) {
           payload.encrypt = document.getElementById('ds-encrypt')?.checked ? 1 : 0;
           payload.trust_server_certificate = document.getElementById('ds-trust-server-cert')?.checked ? 1 : 0;
         }
@@ -7884,6 +8027,10 @@ function formatBytes(bytes) {
               // 密码留空，不回显
               document.getElementById('ds-password').placeholder = '（不修改请留空）';
               document.getElementById('ds-password').value = '';
+              if (data.password_decrypted === false) {
+                document.getElementById('ds-password').dataset.decryptFailed = '1';
+                prepareDatasourceForm();
+              }
               document.getElementById('ds-group').value = ds.group || 'default';
               // 数据库名回填：按 SHOW_DB_FIELD 通用覆盖（db2/tdsqlc_mysql/插件类型此前漏填）
               if (window.SHOW_DB_FIELD && window.SHOW_DB_FIELD[ds.db_type]) {
@@ -7908,8 +8055,8 @@ function formatBytes(bytes) {
                 document.getElementById('ds-use-sid').checked = ds.use_sid === true;
                 if (ds.jdbc_url) document.getElementById('ds-jdbc-url').value = ds.jdbc_url;
               }
-              if (ds.db_type === 'sqlserver_jdbc') {
-                if (ds.connection_mode) document.getElementById('ds-connection-mode').value = ds.connection_mode;
+              if (['sqlserver','sqlserver_jdbc'].includes(ds.db_type)) {
+                if (ds.db_type === 'sqlserver_jdbc' && ds.connection_mode) document.getElementById('ds-connection-mode').value = ds.connection_mode;
                 document.getElementById('ds-encrypt').checked = ds.encrypt === true || ds.encrypt === 1 || ds.encrypt === '1';
                 document.getElementById('ds-trust-server-cert').checked = ds.trust_server_certificate !== false && ds.trust_server_certificate !== 0 && ds.trust_server_certificate !== '0';
               }

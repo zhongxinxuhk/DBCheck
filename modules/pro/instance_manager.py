@@ -1406,7 +1406,7 @@ class InstanceManager:
         updates = {key: value for key, value in updates.items()
                    if key in DatabaseInstance.__dataclass_fields__
                    and key not in ('id', 'created_at', 'updated_at') and value is not None
-                   and (value != '' or key in ('ssh_host', 'ssh_user', 'ssh_key_file',
+                   and (value != '' or key in ('jdbc_url', 'ssh_host', 'ssh_user', 'ssh_key_file',
                                                 'tls_ca_file', 'tls_cert_key_file'))}
         updates = self.prepare_source_write(updates)
         updates['updated_at'] = datetime.now().isoformat()
