@@ -64,3 +64,40 @@ def test_redis_cluster_sections_and_incomplete_info(monkeypatch):
     with pytest.raises(ValueError, match='INFO'):
         native_collect._collect_redis({})
     assert client.close.call_count == 2
+
+
+def test_cluster_info_requests_every_primary(monkeypatch):
+    client = Mock(PRIMARIES='primaries')
+    client.info.return_value = {
+        str(i): dict(connected_clients=i, maxclients=100, total_commands_processed=i * 10)
+        for i in (1, 2, 3)
+    }
+    monkeypatch.setattr(native_collect, '_redis_client', lambda inst: client)
+    result = native_collect._collect_redis({'db_type': 'redis-cluster'})
+    client.info.assert_called_once_with(target_nodes='primaries')
+    assert result['conn']['total'] == 6
+    assert result['conn']['max_conn'] == 300
+    assert result['conn']['usage_pct'] == 2
+    assert result['counters']['questions'] == 60
+    client.close.assert_called_once()
+
+
+@pytest.mark.parametrize('source', ['available', 'enabled'])
+def test_cluster_inspection_uses_redis_py_node_mapping(source):
+    from pathlib import Path
+    import runpy
+
+    plugin = Path(__file__).resolve().parents[3] / 'plugins' / source / 'redis' / 'redis_common.py'
+    inspector = runpy.run_path(str(plugin))['RedisCommonMixin']()
+    inspector.context = {}
+    inspector.client = Mock(spec=['cluster_info', 'cluster_nodes'])
+    inspector.client.cluster_info.return_value = {'cluster_slots_ok': '16384', 'cluster_state': 'ok'}
+    inspector.client.cluster_nodes.return_value = {
+        'example:6379': dict(node_id='abcd1234abcdef', flags='master', connected=True)
+    }
+    inspector._collect_cluster()
+    assert inspector.context['redis_cluster_info'][0]['CLUSTER_SLOTS_OK'] == '16384'
+    node, = inspector.context['redis_cluster_nodes']
+    assert node['NODE_ID'] == 'abcd1234...'
+    assert node['ADDR'] == 'example:6379'
+    assert node['LINK'] == 'connected'

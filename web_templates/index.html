@@ -7559,7 +7559,11 @@ function formatBytes(bytes) {
           if (result[key] && /[;?&#/\\:]/.test(result[key])) fail('库名或服务名含不支持的分隔符');
         }
         if (result.password === '') fail('URL 中的密码为空，请移除密码段或输入密码');
-        if (type === 'redis-cluster') result['redis-seed-nodes'] = host + ':' + result.port;
+        if (type === 'redis-cluster') {
+          if (result.database && result.database !== '0') fail('Redis Cluster 仅支持数据库 0');
+          delete result.database;
+          result['redis-seed-nodes'] = host + ':' + result.port;
+        }
         return result;
       }
 
@@ -8071,6 +8075,9 @@ function formatBytes(bytes) {
                 document.getElementById('ds-tls-cert-key-file').value = ds.tls_cert_key_file || '';
                 document.getElementById('ds-tls').checked = !!ds.tls;
                 document.getElementById('ds-tls-allow-invalid').checked = !!ds.tls_allow_invalid_certs;
+              }
+              if (ds.db_type === 'redis-cluster') {
+                document.getElementById('ds-redis-seed-nodes').value = ds.seed_nodes || '';
               }
               if (ds.db_type === 'clickhouse') {
                 document.getElementById('ds-database').value = ds.database || 'default';
