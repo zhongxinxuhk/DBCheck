@@ -34,7 +34,9 @@ assert.equal(parse('jdbc:gbasedbt-sqli://db:9088/demo:GBASEDBTSERVER=server;', '
 assert.equal(parse('jdbc:opengauss://db:5432/demo', 'vastbase').database, 'demo');
 assert.equal(parse('postgresql://[::1]:5432/demo', 'pg').host, '::1');
 assert.equal(parse('mongodb://db:27017/demo?authSource=admin&tls=true', 'mongodb').tls, true);
-assert.equal(parse('redis://db:6379', 'redis-cluster')['redis-seed-nodes'], 'db:6379');
+assert.throws(() => parse('redis://db:6379/1', 'redis-cluster'));
+assert.equal(parse('redis://db:6379/0', 'redis-cluster').database, undefined);
+assert.equal(parse('redis://db:6379/0', 'redis-cluster')['redis-seed-nodes'], 'db:6379');
 for (const raw of ['mysql://host', 'sqlserver://db:0', 'sqlserver://db:65536',
   'sqlserver://db;encrypt=maybe', 'sqlserver://db;unknown=value', 'sqlserver://db;user=a;user=b',
   'sqlserver://a,b', 'sqlserver://a/%3Buser=x', 'sqlserver://user:%00@db']) {

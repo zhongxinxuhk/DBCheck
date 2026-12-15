@@ -18,6 +18,10 @@ Redis 巡检公共逻辑（单机 / 集群共享采集）。
   - self._tag     : str（日志前缀，如 'Redis' / 'RedisCluster'）
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 import traceback
 from datetime import datetime
 
@@ -324,7 +328,8 @@ class RedisCommonMixin:
     # ──────────────────────────────────────────────
     def _collect_cluster(self):
         try:
-            cinfo = self.client.cluster('info')
+            get_info = getattr(self.client, 'cluster_info', None)
+            cinfo = get_info() if callable(get_info) else self.client.cluster('info')
             if isinstance(cinfo, str):
                 cinfo = dict(kv.split(':', 1) for kv in cinfo.strip().split('\n')
                              if ':' in kv)
@@ -343,7 +348,8 @@ class RedisCommonMixin:
             self.context['redis_cluster_info'] = [{'CLUSTER_STATE': 'unknown', 'ERROR': str(e)[:200]}]
 
         try:
-            nodes = self.client.cluster('nodes')
+            get_nodes = getattr(self.client, 'cluster_nodes', None)
+            nodes = get_nodes() if callable(get_nodes) else self.client.cluster('nodes')
             rows = []
             if isinstance(nodes, str):
                 for ln in [n for n in nodes.strip().split('\n') if n]:
@@ -362,14 +368,20 @@ class RedisCommonMixin:
                         'SLOTS': slots[:120],
                     })
             else:
-                for nid, nd in nodes.items():
+                for key, nd in nodes.items():
+                    # redis-py keys node details by address. Older adapters use the node ID.
+                    nid = nd.get('node_id') or key
+                    addr = f"{nd['host']}:{nd['port']}" if nd.get('host') and nd.get('port') else key
+                    link = nd.get('link-state', '')
+                    if 'connected' in nd:
+                        link = 'connected' if nd['connected'] else 'disconnected'
                     flags = nd.get('flags', '')
                     role = 'master' if 'master' in flags else ('slave' if 'slave' in flags else flags)
                     rows.append({
                         'NODE_ID': nid[:8] + '...',
-                        'ADDR': f"{nd.get('host', '')}:{nd.get('port', '')}",
+                        'ADDR': addr,
                         'ROLE': role,
-                        'LINK': nd.get('link-state', ''),
+                        'LINK': link,
                         'SLOTS': str(nd.get('slots', ''))[:120],
                     })
             self.context['redis_cluster_nodes'] = rows

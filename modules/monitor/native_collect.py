@@ -203,7 +203,7 @@ def _redis_client(inst):
     return redis.Redis(**kw)
 
 
-def _info_nodes(r):
+def _info_nodes(r, *, cluster=False):
     """Normalize redis-py flat INFO, grouped sections and per-node cluster responses."""
     def normalize(node):
         if not isinstance(node, dict):
@@ -215,7 +215,8 @@ def _info_nodes(r):
             return node
         return None
 
-    info = r.info()
+    # RedisCluster.info() defaults to just one node.
+    info = r.info(target_nodes=r.PRIMARIES) if cluster else r.info()
     single = normalize(info)
     if single is not None:
         return [single]
@@ -228,11 +229,11 @@ def _info_nodes(r):
 def _collect_redis(inst):
     r = _redis_client(inst)
     try:
-        nodes = _info_nodes(r)
+        nodes = _info_nodes(r, cluster=inst.get('db_type') == 'redis-cluster')
 
-        # 多节点聚合（集群）：客户端数/命令计数求和，内存求和，maxclients 任一为 0 视为不限
+        # 多节点聚合（集群）：客户端数/命令计数求和，内存求和，汇总各主节点容量，缺失上限时不计算使用率
         tot = blk = cmds = hits = miss = used = 0
-        maxc = None
+        maxc = 0
         for nd in nodes:
             c = nd.get('clients') or {}
             st = nd.get('stats') or {}
@@ -244,10 +245,8 @@ def _collect_redis(inst):
             miss += int(st.get('keyspace_misses') or 0)
             used += int(m.get('used_memory') or 0)
             mc = int(c.get('maxclients') or 0)
-            if maxc is None or (mc and mc < maxc):
-                maxc = mc if mc else maxc
-        if maxc is None:
-            maxc = 0
+            maxc = maxc + mc if maxc is not None and mc > 0 else None
+        maxc = maxc or 0
 
         conn = {'total': tot, 'max_conn': maxc,
                 'usage_pct': round(tot / maxc * 100, 1) if maxc else 0,
