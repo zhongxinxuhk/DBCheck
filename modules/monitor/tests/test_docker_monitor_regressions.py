@@ -1,0 +1,66 @@
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+
+from unittest.mock import Mock
+
+import pytest
+
+from modules.core.data_security import assert_readonly_sql
+from modules.inspection.init_db import POSTGRESQL_DEFAULT_CHAPTERS
+from modules.inspection.postgresql_compat import adapt_postgresql_sql
+from modules.inspection.sql_safety import assert_inspection_sql
+from modules.monitor import native_collect
+from modules.monitor.queries import PG_CONNECTION_SQL, PG_SLOW_QUERY_FALLBACK_SQL
+
+
+def test_postgres_session_templates_pass_readonly_guards():
+    for query in (PG_CONNECTION_SQL, PG_SLOW_QUERY_FALLBACK_SQL):
+        assert_inspection_sql(query)
+    for call in ('pg_backend_pid(1)', 'app.pg_backend_pid()', 'pg_sleep(1)',
+                 "pg_ls_archive_statusdir('/tmp')", 'pg_terminate_backend(1)'):
+        with pytest.raises(ValueError):
+            assert_readonly_sql('SELECT ' + call)
+
+
+def test_archive_count_preserves_custom_sql_and_older_servers():
+    key = 'pg_archive_ready'
+    sql = next(q['sql'] for chapter in POSTGRESQL_DEFAULT_CHAPTERS
+               for q in chapter['queries'] if q['key'] == key)
+    for version in ('16.6', '17.2'):
+        adapted = adapt_postgresql_sql(sql, version, key)
+        assert 'pg_ls_archive_statusdir()' in adapted
+        assert "name LIKE '%.ready'" in adapted
+        assert_readonly_sql(adapted)
+        assert adapt_postgresql_sql('SELECT 42', version, key) == 'SELECT 42'
+    assert 'pg_ls_dir' in adapt_postgresql_sql(sql, '11.1', key)
+
+
+def test_flat_redis_info_and_nested_database_statistics(monkeypatch):
+    client = Mock()
+    client.info.return_value = dict(connected_clients=4, maxclients=100, blocked_clients=1,
+                                    total_commands_processed=71, used_memory=512, maxmemory=1024,
+                                    role='master', slave0={'lag': 3}, db0={'keys': 45})
+    monkeypatch.setattr(native_collect, '_redis_client', lambda inst: client)
+    result = native_collect._collect_redis({})
+    assert result['conn']['total'] == 4
+    assert result['conn']['usage_pct'] == 4
+    assert result['counters']['questions'] == 71
+    assert result['tbs'][0]['free_pct'] == 50
+    assert result['repl_lag_s'] == 3
+    client.close.assert_called_once()
+
+
+def test_redis_cluster_sections_and_incomplete_info(monkeypatch):
+    client = Mock()
+    monkeypatch.setattr(native_collect, '_redis_client', lambda inst: client)
+    client.info.return_value = {
+        'a': {'connected_clients': 3, 'total_commands_processed': 10},
+        'b': {'clients': {'connected_clients': 4}, 'stats': {'total_commands_processed': 20}},
+    }
+    result = native_collect._collect_redis({})
+    assert result['conn']['total'] == 7
+    assert result['counters']['questions'] == 30
+    client.info.return_value = {'db0': {'keys': 2}}
+    with pytest.raises(ValueError, match='INFO'):
+        native_collect._collect_redis({})
+    assert client.close.call_count == 2
