@@ -204,15 +204,25 @@ def _redis_client(inst):
 
 
 def _info_nodes(r):
-    """统一单机/集群 INFO 返回：[{节点 info dict}, ...]。
+    """Normalize redis-py flat INFO, grouped sections and per-node cluster responses."""
+    def normalize(node):
+        if not isinstance(node, dict):
+            return None
+        if 'connected_clients' in node:
+            # Nested db0, slave0 and command statistics are not separate nodes.
+            return {section: node for section in ('clients', 'stats', 'memory', 'replication')}
+        if isinstance(node.get('clients'), dict) and 'connected_clients' in node['clients']:
+            return node
+        return None
 
-    redis-py 单机 info() 返回嵌套 section dict（含 'clients' 等键）；
-    RedisCluster.info() 返回 {node_name: info_dict}（各节点同构）。
-    """
     info = r.info()
-    if 'clients' in info and isinstance(info.get('clients'), dict):
-        return [info]
-    return [v for v in info.values() if isinstance(v, dict)]
+    single = normalize(info)
+    if single is not None:
+        return [single]
+    nodes = [normalize(value) for value in info.values()] if isinstance(info, dict) else []
+    if not nodes or None in nodes:
+        raise ValueError('Redis INFO 缺少节点连接指标')
+    return nodes
 
 
 def _collect_redis(inst):

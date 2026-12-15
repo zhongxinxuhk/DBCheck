@@ -120,7 +120,12 @@ def assert_readonly_sql(sql):
         match = re.match(r'[A-Za-z_][A-Za-z_0-9$]*', sql[i:])
         if match:
             token = match.group().upper()
-            if sql[i+len(match.group()):].lstrip().startswith('(') and token not in _READ_FUNCTIONS:
+            suffix = sql[i + len(token):].lstrip()
+            if suffix.startswith('(') and token in {'PG_BACKEND_PID', 'PG_LS_ARCHIVE_STATUSDIR'}:
+                # PostgreSQL built-ins for session identity and the fixed WAL archive status directory.
+                if sql[:i].rstrip().endswith('.') or not re.match(r'\(\s*\)', suffix):
+                    raise ValueError('只允许无参数的 PostgreSQL 内置查询函数')
+            elif suffix.startswith('(') and token not in _READ_FUNCTIONS:
                 raise ValueError('未知函数须经只读审查后加入白名单: ' + token)
             tokens.append(token)
             i += len(match.group())

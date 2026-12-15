@@ -277,6 +277,12 @@ def adapt_postgresql_sql(sql: object, version_text: object = '',
         return text
     modern = parsed.major >= 10
     text = _adapt_wal_names(text, modern)
+    # The stock template otherwise needs broad directory access beyond pg_monitor.
+    if key == 'pg_archive_ready' and parsed.major >= 16 and ' '.join(text.rstrip(';').split()) == (
+        "SELECT count(*) AS ready_count FROM (SELECT * FROM pg_ls_dir('pg_wal/archive_status')) "
+        "AS files WHERE pg_ls_dir LIKE '%.ready'"
+    ):
+        return "SELECT count(*) AS ready_count FROM pg_ls_archive_statusdir() WHERE name LIKE '%.ready'"
     text = _adapt_replication_columns(text, modern)
     text = _adapt_checkpointer_columns(text, parsed)
     text = _adapt_slow_query_columns(text, parsed)
