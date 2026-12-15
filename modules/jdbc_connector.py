@@ -900,7 +900,14 @@ def _jdbc_error_result(
     mode: str = 'jaydebeapi',
 ) -> Tuple[None, Dict[str, Any]]:
     """错误归一化：统一错误文案 + 达梦 -70089 修复指引（两模式共用）。"""
-    _err = f'{db_type} JDBC 连接失败: {e}\nJDBC URL: {url}\n驱动: {basename}'
+    message = str(e)
+    if db_type in ('sqlserver', 'sqlserver_jdbc') and any(
+        marker in message.lower() for marker in ('登录失败', 'login failed', '18456')
+    ):
+        message = ('SQL Server 已拒绝登录（认证阶段）。请核对目标实例、登录名并重新输入密码，'
+                   '确认 SQL 登录已启用、账号可访问目标库。请 DBA 核对同期错误日志中 '
+                   '18456 的 State 和原因。')
+    _err = f'{db_type} JDBC 连接失败: {message}\n驱动: {basename}'
     # 达梦 -70089：服务端开启通信加密（COMM_ENCRYPT）时，驱动
     # （DmCipherEncryptDLL.loadLibrary('zbCrypto')）需 JNI 加载本机达梦
     # 客户端原生加密库；未安装客户端即报 -70089。与驱动版本新旧无关。
