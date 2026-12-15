@@ -11,6 +11,10 @@
 - connection_sql: 获取当前活跃连接信息
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 # ═══════════════════════════════════════════════════════════════
 # MySQL
 # ═══════════════════════════════════════════════════════════════
@@ -255,12 +259,14 @@ SELECT TOP 50
     (SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE login_name = s.login_name) AS user_conn_count,
     COUNT(*) OVER () AS total_connections
 FROM sys.dm_exec_sessions s
-OUTER APPLY (
-    SELECT TOP 1 r.start_time, r.database_id, r.command, r.blocking_session_id, r.status, r.sql_handle
-    FROM sys.dm_exec_requests r
-    WHERE r.session_id = s.session_id
-    ORDER BY CASE WHEN r.blocking_session_id <> 0 THEN 0 ELSE 1 END, r.start_time
-) r
+LEFT JOIN (
+    SELECT session_id, start_time, database_id, command, blocking_session_id, status, sql_handle,
+           ROW_NUMBER() OVER (
+               PARTITION BY session_id
+               ORDER BY CASE WHEN blocking_session_id <> 0 THEN 0 ELSE 1 END, start_time, request_id
+           ) AS request_rank
+    FROM sys.dm_exec_requests
+) r ON r.session_id = s.session_id AND r.request_rank = 1
 OUTER APPLY sys.dm_exec_sql_text(r.sql_handle) st
 WHERE s.is_user_process = 1 AND s.session_id <> @@SPID
 ORDER BY CASE WHEN r.blocking_session_id <> 0 THEN 0

@@ -414,3 +414,15 @@ def test_screen_does_not_report_occupied_endpoint_as_down(monkeypatch, db_type):
     finally:
         engine._executor.close()
         collector._executor.close()
+
+
+@pytest.mark.parametrize("kind", ["sqlserver", "sqlserver_jdbc"])
+def test_session_sql_passes_readonly_guard_and_retains_idle_sessions(kind):
+    from modules.inspection.sql_safety import assert_inspection_sql
+
+    query = queries.CONNECTION_TEMPLATES[queries.normalize_db_type(kind)]
+    assert_inspection_sql(query)
+    assert "LEFT JOIN" in query
+    assert "PARTITION BY session_id" in query
+    assert "r.request_rank = 1" in query
+    assert "s.session_id <> @@SPID" in query
