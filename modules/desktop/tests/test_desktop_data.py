@@ -388,6 +388,8 @@ def test_incomplete_rollback_does_not_restart(installation):
     backend = BackendProcess(installation)
     backend.owned_running = Mock(return_value=True)
     backend.stop = Mock()
+    # Model the fixture backend, never probe a developer's running desktop server.
+    backend.healthy = Mock(side_effect=lambda: not backend.stop.called)
     backend.start = Mock()
 
     def restore(source, progress, before_apply):
@@ -398,6 +400,8 @@ def test_incomplete_rollback_does_not_restart(installation):
         RecoveryRequired
     ):
         backend.import_backup("backup.zip", Mock())
+    backend.stop.assert_called_once_with()
+    backend.healthy.assert_called_once_with()
     backend.start.assert_not_called()
 
 
