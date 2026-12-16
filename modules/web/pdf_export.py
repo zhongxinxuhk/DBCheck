@@ -14,6 +14,10 @@ DBCheck PDF 导出模块
     因此只需 `pip install -r requirements.txt` 即可在 Windows / Linux / macOS 上使用。
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 import os
 import sys
 
@@ -66,6 +70,24 @@ def _extract_table(tbl, qn, cell_style):
             col_idx += grid_span
         data.append(cells)
     return data, span_cmds
+
+
+def _pdf_table_blocks(rows, spans, cell_style):
+    """Keep narrow tables intact. Present wide database snapshots by field."""
+    from reportlab.platypus import Paragraph
+
+    if len(rows[0]) <= 8:
+        yield rows, spans
+        return
+    # Word's row.cells expands merged values. After transposition the original
+    # span coordinates no longer apply. Repeat field names for each record group.
+    for start in range(1, max(2, len(rows)), 5):
+        records = rows[start:start + 5]
+        labels = ['字段'] + [f'记录 {start + i}' for i in range(len(records))]
+        block = [[Paragraph(label, cell_style) for label in labels]]
+        block.extend([field] + [record[col] for record in records]
+                     for col, field in enumerate(rows[0]))
+        yield block, []
 
 
 def convert_docx_to_pdf(input_path, output_path=None, method='auto'):
@@ -139,7 +161,7 @@ def convert_docx_to_pdf(input_path, output_path=None, method='auto'):
         document = Document(input_path)
         body = document.element.body
 
-        usable_w = A4[0] - 3.6 * cm
+        usable_w = A4[0] - 3.6 * cm - 12  # default frame padding
 
         doc = SimpleDocTemplate(
             output_path, pagesize=A4,
@@ -174,8 +196,6 @@ def convert_docx_to_pdf(input_path, output_path=None, method='auto'):
                 ncols = max(len(r) for r in tbl_data)
                 tbl_data = [r + [Paragraph('', cell_style)]
                             * (ncols - len(r)) for r in tbl_data]
-                col_w = usable_w / ncols
-                t = Table(tbl_data, colWidths=[col_w] * ncols, repeatRows=1)
                 ts = [
                     ('FONTNAME', (0, 0), (-1, -1), cjk),
                     ('FONTSIZE', (0, 0), (-1, -1), 8),
@@ -190,10 +210,13 @@ def convert_docx_to_pdf(input_path, output_path=None, method='auto'):
                     ('TOPPADDING', (0, 0), (-1, -1), 2),
                     ('BOTTOMPADDING', (0, 0), (-1, -1), 2),
                 ]
-                ts.extend(span_cmds)
-                t.setStyle(TableStyle(ts))
-                story.append(t)
-                story.append(Spacer(1, 8))
+                for block, spans in _pdf_table_blocks(tbl_data, span_cmds, cell_style):
+                    count = len(block[0])
+                    table = Table(block, colWidths=[usable_w / count] * count,
+                                  repeatRows=1, splitInRow=1)
+                    table.setStyle(TableStyle(ts + spans))
+                    story.append(table)
+                    story.append(Spacer(1, 8))
 
         if not story:
             return False, "DOCX 内容为空，无法生成 PDF"

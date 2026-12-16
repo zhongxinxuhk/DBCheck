@@ -100,6 +100,21 @@ def xlsx(title, sections, description):
     workbook = Workbook()
     workbook.remove(workbook.active)
     overflow = []
+    def append_values(page, number, values):
+        # openpyxl checks controls and truncates strings during assignment.
+        # Normalize first so even oversized diagnostics reach the overflow sheet.
+        cells = []
+        for column, value in enumerate(values, 1):
+            if not isinstance(value, (int, float, bool)):
+                value = ILLEGAL_CHARACTERS_RE.sub('', text(value))
+                if len(value) > 32767:
+                    reference = f'{page.title}!{get_column_letter(column)}{number}'
+                    for offset in range(0, len(value), 30000):
+                        overflow.append([reference, offset // 30000 + 1, value[offset:offset + 30000]])
+                    value = '完整内容见长文本明细，位置 ' + reference
+            cells.append(value)
+        page.append(cells)
+
     all_sections = [('报告说明', [{'项目': k, '内容': v} for k, v in description.items()]), *sections.items()]
     used = set()
     for name, rows in all_sections:
@@ -114,22 +129,15 @@ def xlsx(title, sections, description):
             used.add(page_name)
             page = workbook.create_sheet(page_name)
             headers = list(dict.fromkeys(k for row in chunk for k in row)) or ['状态', '说明']
-            page.append([title])
-            page.append(headers)
+            append_values(page, 1, [title])
+            append_values(page, 2, headers)
             if not chunk:
                 chunk = [{'状态': '无可用记录', '说明': '本范围无相关事件或证据，请核对报告说明中的采集覆盖'}]
-            for row in chunk:
-                page.append([row.get(k) if isinstance(row.get(k), (int, float, bool)) else text(row.get(k)) for k in headers])
-            for row in page:
+            for number, row in enumerate(chunk, 3):
+                append_values(page, number, (row.get(k) for k in headers))
+            for row in page.iter_rows():
                 for cell in row:
                     if isinstance(cell.value, str):
-                        cell.value = ILLEGAL_CHARACTERS_RE.sub('', cell.value)
-                        if len(cell.value) > 32767:
-                            value = cell.value
-                            reference = page_name + '!' + cell.coordinate
-                            for offset in range(0, len(value), 30000):
-                                overflow.append([reference, offset // 30000 + 1, value[offset:offset + 30000]])
-                            cell.value = '完整内容见长文本明细，位置 ' + reference
                         cell.data_type = 's'
                     cell.font = Font(name='Microsoft YaHei', size=10)
                     cell.alignment = Alignment(vertical='top', wrap_text=True)
