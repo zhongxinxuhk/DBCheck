@@ -2853,10 +2853,10 @@ def smart_analyze_mariadb_extras(context: dict, conn=None) -> list:
 
     检查项（每一项均先查询再判断，不启用则不产出）：
     1. Aria 存储引擎状态 + aria_* 相关变量（如 aria_pagecache_buffer_size）
-    2. 线程池 thread_pool（SHOW VARIABLES LIKE 'thread_pool_size' 存在且 >0 才检查）
+    2. 线程池 thread_pool（thread_handling 为 pool-of-threads 且线程数大于零）
     3. TokuDB / Spider 引擎（information_schema.engines 中存在才检查）
-    4. query_cache 已移除残留（MariaDB 11.0+ 移除，旧配置变量被引用则告警）
-    5. wsrep / Galera 集群状态（仅当 SHOW VARIABLES LIKE 'wsrep%' 返回非空才检查）
+    4. 查询缓存模式与容量
+    5. wsrep / Galera 集群状态（仅当 仅 wsrep_on 开启时检查）
 
     :param context: checkdb() 返回的上下文（兼容性参数，预留）
     :param conn: 可选，MariaDB 连接对象；若为空则尝试从 context 中取
@@ -2873,42 +2873,31 @@ def smart_analyze_mariadb_extras(context: dict, conn=None) -> list:
         # 无可用连接，无法探测，直接返回空（不报错）
         return extras
 
+    from contextlib import closing
+
     def _query(sql):
-        """执行查询并返回 list[dict]；出错返回空列表。"""
         try:
-            cur = conn.cursor()
-            cur.execute(sql)
-            rows = cur.fetchall()
-            cols = [d[0] for d in cur.description] if cur.description else []
-            cur.close()
-            return [dict(zip(cols, row)) for row in rows]
-        except Exception:
+            with closing(conn.cursor()) as cur:
+                cur.execute(sql)
+                return cur.fetchall()
+        except Exception as exc:
+            print(f"[WARN] MariaDB 专项指标采集失败（{type(exc).__name__}）")
             return []
 
-    def _var_like(pattern):
-        """SHOW VARIABLES LIKE pattern，返回 [(Variable_name, Value), ...]"""
-        try:
-            cur = conn.cursor()
-            cur.execute("SHOW VARIABLES LIKE %s", (pattern,))
-            rows = cur.fetchall()
-            cur.close()
-            return rows
-        except Exception:
-            return []
-
-    def _var_value(pattern):
-        rows = _var_like(pattern)
-        if rows and len(rows[0]) >= 2:
-            return rows[0][1]
-        return None
+    # JDBC 与原生驱动共用固定只读查询，不依赖 DB-API 占位符，也不读取认证配置。
+    variables = {str(k).lower(): v for k, v in _query(
+        "SHOW VARIABLES WHERE Variable_name IN ("
+        "'aria_enabled','aria_pagecache_buffer_size','thread_pool_size','thread_handling',"
+        "'query_cache_type','query_cache_size','wsrep_on')"
+    )}
 
     # ── 1. Aria 存储引擎状态 ──
     try:
-        aria_enabled = _var_value('aria_enabled')
+        aria_enabled = variables.get('aria_enabled')
         # Aria 默认内置于 MariaDB（aria_enabled 通常为 ON），仅当启用且配置了
         # 独立缓冲时才给出优化建议，否则不产出。
         if str(aria_enabled).upper() in ('ON', '1', 'TRUE'):
-            aria_pcache = _var_value('aria_pagecache_buffer_size')
+            aria_pcache = variables.get('aria_pagecache_buffer_size')
             extras.append({
                 'col1': 'Aria 存储引擎已启用',
                 'col2': '低风险',
@@ -2924,8 +2913,9 @@ def smart_analyze_mariadb_extras(context: dict, conn=None) -> list:
 
     # ── 2. 线程池（Thread Pool）──
     try:
-        tp_size = _var_value('thread_pool_size')
-        if tp_size is not None and str(tp_size).isdigit() and int(tp_size) > 0:
+        tp_size = variables.get('thread_pool_size')
+        if (variables.get('thread_handling') == 'pool-of-threads'
+                and str(tp_size).isdigit() and int(tp_size) > 0):
             extras.append({
                 'col1': '线程池已启用 (thread_pool_size>0)',
                 'col2': '低风险',
@@ -2942,10 +2932,10 @@ def smart_analyze_mariadb_extras(context: dict, conn=None) -> list:
     # ── 3. TokuDB / Spider 引擎 ──
     try:
         engines = _query("SELECT ENGINE, SUPPORT FROM information_schema.engines")
-        engine_map = {str(e.get('ENGINE', '')).upper(): str(e.get('SUPPORT', '')).upper() for e in engines}
+        engine_map = {str(key).upper(): str(value).upper() for key, value in engines}
         for eng in ('TOKUDB', 'SPIDER'):
             sup = engine_map.get(eng)
-            if sup and sup != 'NO':
+            if sup in ('YES', 'DEFAULT'):
                 extras.append({
                     'col1': '%s 引擎可用' % eng,
                     'col2': '低风险',
@@ -2958,18 +2948,16 @@ def smart_analyze_mariadb_extras(context: dict, conn=None) -> list:
     except Exception:
         pass
 
-    # ── 4. query_cache 已移除残留（MariaDB 11.0+ 已彻底移除）──
+    # ── 4. 查询缓存 ──
     try:
-        # 11.0+ 已移除 query_cache_*；仍能查到旧变量，说明版本较旧或存在误用引用
-        qc_rows = _var_like('query_cache%')
-        if qc_rows:
-            qc_info = '; '.join('%s=%s' % (r[0], r[1]) for r in qc_rows if len(r) >= 2)
+        mode = str(variables.get('query_cache_type', '')).upper()
+        size = int(variables.get('query_cache_size') or 0)
+        if mode in ('ON', 'DEMAND', '1', '2') and size > 0:
             extras.append({
-                'col1': 'query_cache 旧配置仍存在',
+                'col1': '查询缓存已启用',
                 'col2': '低风险',
-                'col3': ('探测到 query_cache 相关变量（%s）。MariaDB 10.1.7 起 query cache 默认禁用，'
-                         '11.0+ 已彻底移除；若实例仍大量依赖 query cache 配置，'
-                         '升级到 11.0+ 时会失效，建议评估移除。' % (qc_info,)),
+                'col3': (f'query_cache_type={mode}，query_cache_size={size} 字节。'
+                         '建议结合命中率与写入负载评估是否保留查询缓存。'),
                 'col4': '低',
                 'col5': 'DBA',
                 'fix_sql': "SET GLOBAL query_cache_type = 0;  -- 如未使用，建议关闭/移除相关配置",
@@ -2979,12 +2967,13 @@ def smart_analyze_mariadb_extras(context: dict, conn=None) -> list:
 
     # ── 5. wsrep / Galera 集群状态 ──
     try:
-        wsrep_rows = _var_like('wsrep%')
-        if wsrep_rows:
-            # 集群已启用：仅当 wsrep 相关变量非空/非 OFF 时检查健康
-            wsrep_on = _var_value('wsrep_on')
-            wsrep_ready = _var_value('wsrep_ready')
-            cluster_size = _var_value('wsrep_cluster_size')
+        wsrep_on = str(variables.get('wsrep_on', '')).upper()
+        if wsrep_on in ('ON', '1'):
+            status = {str(k).lower(): v for k, v in _query(
+                "SHOW GLOBAL STATUS WHERE Variable_name IN ('wsrep_ready','wsrep_cluster_size')"
+            )}
+            wsrep_ready = status.get('wsrep_ready')
+            cluster_size = status.get('wsrep_cluster_size')
             notes = []
             if str(wsrep_on).upper() == 'ON':
                 notes.append('wsrep_on=ON')
