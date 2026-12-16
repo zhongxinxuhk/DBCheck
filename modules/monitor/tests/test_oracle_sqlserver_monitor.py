@@ -153,7 +153,15 @@ def test_oracle_connection_dispatch(monkeypatch):
     assert calls['dsn'] == {'host': 'ora-db', 'port': 1521, 'sid': 'ORCL'}
 
 
-def test_oracle_monitor_forwards_sysdba_to_dbapi_driver(monkeypatch):
+@pytest.fixture
+def oracle_lease_db(tmp_path, monkeypatch):
+    """Keep simulated Oracle sessions separate from the running desktop monitor."""
+    from modules.inspection import sql_safety
+
+    monkeypatch.setattr(sql_safety, '_lease_db', lambda: tmp_path / 'inspection_leases.db')
+
+
+def test_oracle_monitor_forwards_sysdba_to_dbapi_driver(oracle_lease_db, monkeypatch):
     from modules import jdbc_connector
     from modules.monitor.jdbc_collect_cli import _collect
 
@@ -182,7 +190,7 @@ def test_oracle_monitor_forwards_sysdba_to_dbapi_driver(monkeypatch):
     ({'service_name': 'PDB1', 'sid': 'LEGACY', 'database': 'OLD_DB'}, '//ora-db:1521/PDB1'),
     ({'jdbc_url': 'jdbc:oracle:thin:@//other-db:1521/ORCLCDB'}, '//other-db:1521/ORCLCDB'),
 ])
-def test_oracle_monitor_uses_inspection_connect_target(monkeypatch, fields, connect_target):
+def test_oracle_monitor_uses_inspection_connect_target(oracle_lease_db, monkeypatch, fields, connect_target):
     from modules import jdbc_connector
     from modules.monitor.jdbc_collect_cli import _collect
 
@@ -201,7 +209,7 @@ def test_oracle_monitor_uses_inspection_connect_target(monkeypatch, fields, conn
     assert urls == ['jdbc:oracle:thin:@' + connect_target]
 
 
-def test_oracle_monitor_retries_unsupported_timezone_and_collects_sessions(monkeypatch):
+def test_oracle_monitor_retries_unsupported_timezone_and_collects_sessions(oracle_lease_db, monkeypatch):
     from modules import jdbc_connector
     from modules.monitor.jdbc_collect_cli import _collect
 

@@ -101,3 +101,20 @@ def test_cluster_inspection_uses_redis_py_node_mapping(source):
     assert node['NODE_ID'] == 'abcd1234...'
     assert node['ADDR'] == 'example:6379'
     assert node['LINK'] == 'connected'
+
+
+def test_all_monitor_templates_pass_metadata_guard():
+    from modules.monitor import queries
+
+    for catalog in (queries.CONNECTION_TEMPLATES, queries.SLOW_QUERY_TEMPLATES,
+                    queries.SLOW_QUERY_FALLBACK_TEMPLATES, queries.MAX_CONN_QUERY_SQL):
+        for sql in catalog.values():
+            if sql:
+                assert_inspection_sql(sql)
+
+
+@pytest.mark.parametrize('call', ['connection_id(1)', 'db.connection_id()', 'currentDatabase(1)',
+                                  'toString(password)', 'toUInt32(secret)', 'toString(query_id, 1)'])
+def test_monitor_calls_reject_unexpected_arguments_or_schema(call):
+    with pytest.raises(ValueError):
+        assert_readonly_sql('SELECT ' + call)
