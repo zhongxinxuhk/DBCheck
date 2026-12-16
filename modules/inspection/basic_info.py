@@ -342,6 +342,9 @@ def _mysql(cursor, db_type='mysql'):
     datadir = _first(_try(cursor, "SHOW VARIABLES LIKE 'datadir'") or [], 'Value', 'value')
     out['storage_mode'] = '本地文件系统' + ('（%s）' % datadir if datadir else '')
 
+    if db_type in ("tidb", "oceanbase"):
+        # Distributed engines do not expose MySQL replica or group membership.
+        return out
     from modules.inspection.replication_sql import replication_query_candidates
     slave = []
     for sql in replication_query_candidates(db_type, str(ver or ''), 'slave_status'):
@@ -468,15 +471,11 @@ def _gbase8s(cursor):
         _try(cursor, "SELECT DBINFO('dbname') AS v FROM systables WHERE tabid = 1"),
         'v')
     out['instance_name'] = _first(
-        _try(cursor, "SELECT DBINFO('getenv', 'INFORMIXSERVER') AS v "
+        _try(cursor, "SELECT DBSERVERNAME AS v "
                      "FROM systables WHERE tabid = 1"), 'v')
     locale = _first(
-        _try(cursor, "SELECT DBINFO('getenv', 'DB_LOCALE') AS v "
-                     "FROM systables WHERE tabid = 1"), 'v')
-    if not locale:
-        locale = _first(
-            _try(cursor, "SELECT dbs_collate AS v FROM sysmaster:sysdatabases "
-                         "WHERE name = DBINFO('dbname')"), 'v')
+        _try(cursor, "SELECT odb_lc_collate AS v FROM sysmaster:sysopendb "
+                     "WHERE odb_sessionid = DBINFO('sessionid') AND odb_iscurrent = 'Y'"), 'v')
     if locale:
         out['charset'] = locale
     size = _first(_try(cursor, (

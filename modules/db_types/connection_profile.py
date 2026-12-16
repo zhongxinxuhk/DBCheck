@@ -116,7 +116,7 @@ def monitor_jdbc_driver(source, dialect):
         return 'pg'
     if kind == 'uxdb_jdbc':
         return 'uxdb'
-    if dialect in ('gbase', 'db2', 'clickhouse'):
+    if dialect in ('gbase', 'db2', 'clickhouse', 'yashandb'):
         return dialect
     return None
 

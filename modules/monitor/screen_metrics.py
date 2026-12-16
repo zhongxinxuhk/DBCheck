@@ -497,8 +497,11 @@ def screen_sqls(db_type):
     sqls = SCREEN_SQLS.get(fam) if fam else None
     if sqls and normalize_db_type(db_type) == 'oceanbase':
         # OceanBase（MySQL 租户）：计数器换 OB 原生 v$sysstat，容量查询 COALESCE 加固
-        sqls = dict(sqls, ob_stat=OB_STAT_SQL, ob_stat_local=OB_STAT_SQL_LOCAL,
+        sqls = dict(ob_stat=OB_STAT_SQL, ob_stat_local=OB_STAT_SQL_LOCAL,
                     tbs=OB_TBS_SQL)
+    if sqls and normalize_db_type(db_type) == 'tidb':
+        # TiDB has no MySQL replication status or Questions counter.
+        return {'tbs': MYSQL_TBS_SQL}
     if sqls and normalize_db_type(db_type) == 'gbase8a':
         # 8a 复用 mysql family 的计数器解析，但替换为 8a 兼容的 STATUS/TBS SQL；
         # 集群无 MySQL 主从复制，移除 repl 键让 q() 直接返回 None，不刷错误日志。

@@ -668,11 +668,18 @@ class InspectionConnection:
                     autocommit = bool(native.getAutoCommit())
                 if not autocommit:
                     self.raw.commit()
-            except Exception:
+            except Exception as error:
                 try:
                     self.raw.rollback()
                 except Exception:
                     pass
+                # TiDB rejects this optional session hint. Keep the read-only
+                # SQL guard and execution deadline, and report the limitation.
+                if (self.kind == "tidb" and command == "SET SESSION TRANSACTION READ ONLY"
+                        and error.args[:1] == (1235,) and "noop" in str(error).lower()):
+                    logging.getLogger(__name__).warning(
+                        "TiDB 1235 不支持会话 READ ONLY，仍执行只读 SQL 校验和查询超时限制")
+                    continue
                 self.warn("会话执行限制未完全启用，须核对该数据库版本或驱动的超时支持")
 
     def rollback(self):

@@ -1964,24 +1964,14 @@ class BaseInspectionEngine:
                     )
         
         # 2. 会话数接近上限
-        sess = self.context.get('sessions', [])
-        limit = self.context.get('session_limit', [])
-        if sess and limit and isinstance(sess, list) and isinstance(limit, list):
-            try:
-                total = self._safe_int_val(sess[0].get('TOTAL_SESSIONS', 0))
-                max_proc = 0
-                for lim in limit:
-                    if isinstance(lim, dict) and lim.get('NAME', '') == 'processes':
-                        max_proc = self._safe_int_val(lim.get('VALUE', 0))
-                        break
-                if max_proc > 0 and total > 0:
-                    pct = total * 100 / max_proc
-                    if pct >= 95:
-                        alerts_critical.append(f"[紧急] 会话数 {total}/{max_proc} ({pct:.0f}%)，即将耗尽资源")
-                    elif pct >= 85:
-                        alerts_warning.append(f"[关注] 会话数 {total}/{max_proc} ({pct:.0f}%)，接近上限")
-            except (IndexError, KeyError, TypeError):
-                pass
+        total, max_proc = self._session_counts()
+        if max_proc > 0 and total > 0:
+            pct = total * 100 / max_proc
+            if pct >= 95:
+                alerts_critical.append(f"[紧急] 会话数 {total}/{max_proc} ({pct:.0f}%)，即将耗尽资源")
+            elif pct >= 85:
+                alerts_warning.append(f"[关注] 会话数 {total}/{max_proc} ({pct:.0f}%)，接近上限")
+
         
         # 3. 锁等待与阻塞链
         blocked = self.context.get('blocked', [])
@@ -2101,6 +2091,23 @@ class BaseInspectionEngine:
             "alerts": alerts_critical + alerts_warning
         }
     
+    def _session_counts(self):
+        sess = self.context.get('sessions', [])
+        limit = self.context.get('session_limit', [])
+        if not sess or not limit:
+            return 0, 0
+        # Rule metrics return scalars, older report templates return rows.
+        if isinstance(sess, (list, tuple)):
+            sess = sess[0]
+        if isinstance(sess, dict):
+            sess = sess.get('TOTAL_SESSIONS')
+        if isinstance(limit, (list, tuple)):
+            limit = next((row.get('VALUE') for row in limit if isinstance(row, dict)
+                          and str(row.get('NAME')).lower() in ('processes', 'max_sessions')), None)
+        total = self._safe_int_val(sess)
+        max_sess = self._safe_int_val(limit)
+        return total, max_sess
+
     def _basic_risk_check(self):
         """基础风险检查"""
         ts_list = self.context.get('tablespace', [])
@@ -2122,23 +2129,15 @@ class BaseInspectionEngine:
                     'col4': '中', 'col5': 'DBA', 'fix_sql': ''
                 })
         
-        sess = self.context.get('sessions', [])
-        limit = self.context.get('session_limit', [])
-        if sess and limit:
-            total = self._safe_int_val(sess[0], 'TOTAL_SESSIONS')
-            max_sess = 0
-            for l in limit:
-                if isinstance(l, dict) and l.get('NAME') == 'processes':
-                    max_sess = self._safe_int_val(l, 'VALUE')
-                    break
-            if max_sess > 0 and (total / max_sess) * 100 > 85:
-                self.context['auto_analyze'].append({
-                    'col1': '会话数接近上限', 'col2': '高风险',
-                    'col3': f'当前会话 {total} / 上限 {max_sess}',
-                    'col4': '高', 'col5': 'DBA',
-                    'fix_sql': '-- 查看会话:\nSELECT * FROM V$SESSION WHERE TYPE=\'USER\';'
-                })
-        
+        total, max_sess = self._session_counts()
+        if max_sess > 0 and (total / max_sess) * 100 > 85:
+            self.context['auto_analyze'].append({
+                'col1': '会话数接近上限', 'col2': '高风险',
+                'col3': f'当前会话 {total} / 上限 {max_sess}',
+                'col4': '高', 'col5': 'DBA',
+                'fix_sql': '-- 查看会话:\nSELECT * FROM V$SESSION WHERE TYPE=\'USER\';'
+            })
+
         mem = self.context.get('system_info', {}).get('memory', {})
         if isinstance(mem, dict) and mem.get('usage_percent', 0) > 90:
             self.context['auto_analyze'].append({

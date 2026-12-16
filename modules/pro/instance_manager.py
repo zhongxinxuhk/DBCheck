@@ -1262,13 +1262,11 @@ class InstanceManager:
                 return {'ok': True, 'message': '连接成功 (TiDB %s:%d)' % (_orig_host, _orig_port)}
 
             elif db_type == 'yashandb':
-                try:
-                    import yasdb
-                    conn = yasdb.connect(host=inst.host, port=inst.port, user=inst.user, password=password)
-                    conn.close()
-                    return {'ok': True, 'message': '连接成功 (YashanDB %s:%d)' % (_orig_host, _orig_port)}
-                except ImportError as e:
-                    return {'ok': False, 'message': f'yasdb 驱动未安装: {str(e)}'}
+                from modules.db_types.connection_tests import test_yashandb_connection
+                ok, message = test_yashandb_connection(
+                    inst.host, inst.port, inst.user, password,
+                    inst.database or 'yashandb', getattr(inst, 'driver_version', '') or '')
+                return {'ok': ok, 'message': message}
 
             elif db_type == 'kingbase':
                 import psycopg2

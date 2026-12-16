@@ -116,7 +116,7 @@ JDBC_PROFILES: Dict[str, Dict[str, Any]] = {
     },
     'yashandb': {
         'driver_class': 'com.yashandb.jdbc.Driver',
-        'url': 'jdbc:yashandb://{host}:{port}/{db}',
+        'url': 'jdbc:yasdb://{host}:{port}/{db}',
         'port': 1688,
         'db_default': 'yashandb',
     },
@@ -616,13 +616,15 @@ def resolve_driver_jars(db_type: str, driver_version: str = '', *,
             return _append_driver_deps(db_type, _prefer_jvm_compatible(db_type, _resolved))
     except Exception:  # noqa: BLE001
         pass
-    if fallback_dirs is None:
-        from modules.core.paths import PROJECT_ROOT
-        catalog = JDBC_PLUGIN_TO_CATALOG.get(db_type, db_type)
-        directory = PROJECT_ROOT / 'drivers' / catalog
-        fallback_dirs = [str(directory / driver_version if driver_version else directory)]
-        recursive = True
-    for _d in fallback_dirs:
+    # Legacy callers supply flat directories. Also search the packaged
+    # version tree without widening their own glob or changing pinned versions.
+    from modules.core.paths import PROJECT_ROOT
+    catalog = JDBC_PLUGIN_TO_CATALOG.get(db_type, db_type)
+    directory = PROJECT_ROOT / 'drivers' / catalog
+    searches = [(path, recursive) for path in (fallback_dirs or [])]
+    if fallback_dirs is None or (fallback_dirs and db_type in {'ivorysql', 'halodb', 'gbase', 'yashandb'}):
+        searches.append((str(directory / driver_version if driver_version else directory), True))
+    for _d, recursive in searches:
         if not _d or not os.path.isdir(_d):
             continue
         import glob

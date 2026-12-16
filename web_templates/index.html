@@ -7496,7 +7496,7 @@ function formatBytes(bytes) {
           hgdb:['highgo','postgresql'], uxdb:['postgresql'], vastbase:['postgresql','opengauss'],
           halodb:['postgresql'], gbase:['gbasedbt-sqli','informix-sqli'],
           sqlserver:['mssql'], sqlserver_jdbc:['sqlserver','mssql'],
-          oracle_jdbc:['oracle'], 'redis-cluster':['redis'], yashandb:['yashan']
+          oracle_jdbc:['oracle'], 'redis-cluster':['redis'], yashandb:['yashan','yasdb']
         };
         const sql = type === 'sqlserver' || type === 'sqlserver_jdbc';
         const oracle = type === 'oracle' || type === 'oracle_jdbc';

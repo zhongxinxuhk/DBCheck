@@ -102,7 +102,7 @@ class YashanDbInspector(BaseInspectionEngine):
         """
         连接崖山 YashanDB 数据库（统一 JDBC 优先，回退 yasdb）。
 
-        YashanDB 官方驱动 com.yashandb.jdbc.Driver / jdbc:yashandb://；
+        YashanDB 官方驱动 com.yashandb.jdbc.Driver / jdbc:yasdb://；
         JDBC 不可用（无驱动/无 JVM 环境）时回退 yasdb 原生驱动。
         """
         try:

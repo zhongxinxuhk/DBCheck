@@ -118,3 +118,62 @@ def test_all_monitor_templates_pass_metadata_guard():
 def test_monitor_calls_reject_unexpected_arguments_or_schema(call):
     with pytest.raises(ValueError):
         assert_readonly_sql('SELECT ' + call)
+
+
+def test_distributed_and_gbase_monitor_templates():
+    from modules.monitor import queries as q
+    from modules.monitor.screen_metrics import screen_sqls
+
+    for kind in ('tidb', 'oceanbase', 'gbase'):
+        for sql in (q.SLOW_QUERY_TEMPLATES[kind], q.CONNECTION_TEMPLATES[kind]):
+            assert_inspection_sql(sql)
+    for kind in ('tidb', 'oceanbase'):
+        assert not {'repl', 'repl8'}.intersection(screen_sqls(kind))
+    assert 'DIGEST_TEXT' in q.TIDB_SLOW_QUERY_SQL
+    assert 'AVG_LATENCY / 1000000000' in q.TIDB_SLOW_QUERY_SQL.upper()
+    assert '::text' not in q.TIDB_SLOW_QUERY_FALLBACK_SQL
+    assert 'PROCESSLIST' in q.SLOW_QUERY_TEMPLATES['oceanbase'].upper()
+    for sql in (q.GBASE_CONNECTION_SQL, q.GBASE_SLOW_QUERY_SQL):
+        assert 'SELECT FIRST' in sql and 'odb_iscurrent' in sql
+        assert 'sysseswait' not in sql and 'LIMIT' not in sql
+
+
+def test_packaged_jdbc_tree_after_empty_legacy_directory(monkeypatch, tmp_path):
+    from modules import jdbc_connector as jdbc
+    monkeypatch.setattr(jdbc, 'resolve_jdbc_driver_jars', lambda *_: [])
+    for kind in ('ivorysql', 'halodb', 'gbase'):
+        jars = jdbc.resolve_driver_jars(kind, fallback_dirs=[str(tmp_path)])
+        assert jars and jars[0].endswith('.jar')
+        assert not jdbc.resolve_driver_jars(kind, 'missing-version', fallback_dirs=[str(tmp_path)])
+
+
+def test_tikv_usage_converts_units_and_rejects_missing_data():
+    from modules.pro.rule_engine import _tikv_usage
+    assert _tikv_usage([{'CAPACITY': '1 TiB', 'AVAILABLE': '256 GiB'},
+                        {'capacity': '500GB', 'available': '400GB'}]) == 75
+    assert _tikv_usage([{'capacity': '0B', 'available': 'unknown'}]) is None
+
+
+def test_yashandb_uses_packaged_driver_and_monitor_sql():
+    from modules.db_types.connection_profile import monitor_jdbc_driver
+    from modules.jdbc_connector import build_jdbc_url
+    from modules.monitor import queries as q
+    from modules.monitor.engine import _probe_sql
+    assert build_jdbc_url('yashandb', 'db', 1688) == 'jdbc:yasdb://db:1688/yashandb'
+    assert monitor_jdbc_driver({'db_type': 'yashandb'}, 'yashandb') == 'yashandb'
+    assert _probe_sql('yashandb') == 'SELECT 1 FROM DUAL'
+    for sql in (q.YASHAN_CONNECTION_SQL, q.YASHAN_SLOW_QUERY_SQL):
+        assert_inspection_sql(sql)
+
+
+@pytest.mark.parametrize('sessions,limit,alerts', [
+    (90, 100, 1), (5, 100, 0),
+    ([{'TOTAL_SESSIONS': '92'}], [{'NAME': 'processes', 'VALUE': '100'}], 1),
+    ([{}], [{'NAME': 'processes', 'VALUE': '100'}], 0),
+])
+def test_session_risk_accepts_scalar_and_legacy_rows(sessions, limit, alerts):
+    from modules.inspection.engine import BaseInspectionEngine
+    engine = object.__new__(BaseInspectionEngine)
+    engine.context = dict(sessions=sessions, session_limit=limit, auto_analyze=[])
+    engine._basic_risk_check()
+    assert len(engine.context['auto_analyze']) == alerts

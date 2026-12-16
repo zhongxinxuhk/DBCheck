@@ -1729,18 +1729,12 @@ def _ct_tidb(data, flavor):
 
 
 def _ct_yashandb(data, flavor):
+    ok, msg = test_yashandb_connection(
+        data['host'], int(data['port']), data['user'], data['password'],
+        data.get('database') or 'yashandb', data.get('driver_version') or '')
     if flavor == 'regular':
-        ok, msg = test_yashandb_connection(data['host'], data['port'], data['user'],
-                                           data['password'], data.get('database') or 'yashandb',
-                                           data.get('driver_version', '') or '')
         return {'ok': ok, 'msg': msg}
-    try:
-        import yasdb
-        yasdb.connect(host=data['host'], port=int(data['port']), user=data['user'],
-                      password=data['password']).close()
-    except ImportError as e:
-        return {'ok': False, 'error': f'yasdb 驱动未安装: {str(e)}'}
-    return _conn_ok('pro')
+    return _conn_ok('pro') if ok else {'ok': False, 'error': msg}
 
 
 def _ct_gbase(data, flavor):

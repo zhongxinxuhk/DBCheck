@@ -487,7 +487,7 @@ def _run_inspection_task(task_id, task, db_info, inspector_name, template_id, ch
             connect_test=test_yashandb_connection,
             connect_test_args=lambda info: [info['ip'], info['port'], info['user'], info['password'], info.get('database', 'yashandb'), info.get('driver_version', '')],
             getdata_args=lambda info: ([info['ip'], info['port'], info['user'], info['password']],
-                                       {'ssh_info': {}, 'template_id': template_id, 'database': info.get('database', 'yashandb'),
+                                       {'ssh_info': {}, 'template_id': template_id, 'db_name': info.get('database', 'yashandb'),
                                         'driver_version': info.get('driver_version', '')}),
             conn_attr='conn_db',
             smart_analyze='smart_analyze_yashandb',
