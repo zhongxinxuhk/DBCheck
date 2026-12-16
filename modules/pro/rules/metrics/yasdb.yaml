@@ -12,11 +12,14 @@ metrics:
   shape: scalar
   sql: SELECT COUNT(*) FROM DBA_OBJECTS WHERE STATUS <> 'VALID'
 - key: lock_blocking
-  shape: scalar
-  sql: SELECT COUNT(*) FROM V$LOCK WHERE BLOCK = 1
+  shape: rows
+  sql: SELECT SID, WAIT_EVENT FROM V$SESSION WHERE LOCKWAIT IS NOT NULL
 - key: lock_deadlock
-  shape: scalar
-  sql: SELECT 0
+  shape: rows
+  sql: SELECT DISTINCT a.SID, b.SID AS OTHER_SID FROM V$LOCK a JOIN V$LOCK b ON a.ID1=b.ID1 AND a.ID2=b.ID2 AND
+    a.SID<b.SID JOIN V$LOCK c ON c.SID=b.SID JOIN V$LOCK d ON d.SID=a.SID AND c.ID1=d.ID1 AND c.ID2=d.ID2 WHERE
+    a.REQUEST>0 AND b.LMODE>0 AND c.REQUEST>0 AND d.LMODE>0
+  note: 仅统计当前两个会话相互等待的锁，不含历史死锁
 - key: log_mode
   shape: scalar
   sql: SELECT LOG_MODE FROM V$DATABASE
@@ -25,23 +28,26 @@ metrics:
   sql: SELECT VALUE FROM V$PGASTAT WHERE NAME = 'total PGA allocated'
 - key: session_limit
   shape: scalar
-  sql: SELECT VALUE FROM V$PARAMETER WHERE NAME = 'processes'
+  sql: SELECT TO_NUMBER(VALUE) FROM V$PARAMETER WHERE NAME = 'MAX_SESSIONS'
 - key: sessions
   shape: scalar
   sql: SELECT COUNT(*) FROM V$SESSION
 - key: sga_total
   shape: scalar
-  sql: SELECT SUM(VALUE) FROM V$SGA
+  sql: SELECT SUM(SIZE) FROM V$SGA
 - key: sys_privs
   shape: scalar
   sql: SELECT COUNT(*) FROM DBA_SYS_PRIVS WHERE PRIVILEGE LIKE '%ANY%'
 - key: tablespace
-  shape: scalar
-  sql: SELECT NVL(MAX(USED_PERCENT), 0) FROM DBA_TABLESPACE_USAGE_METRICS
+  shape: rows
+  sql: SELECT t.TABLESPACE_NAME, 100 * (1 - NVL(f.free_bytes, 0) / NULLIF(t.total_bytes, 0)) AS USED_PCT FROM DBA_TABLESPACES
+    t LEFT JOIN (SELECT TABLESPACE_NAME, SUM(BYTES) AS free_bytes FROM DBA_FREE_SPACE GROUP BY TABLESPACE_NAME)
+    f ON f.TABLESPACE_NAME = t.TABLESPACE_NAME WHERE t.CONTENTS = 'PERMANENT'
 - key: temp_ts_usage
   shape: scalar
-  sql: SELECT NVL(MAX(USED_PERCENT), 0) FROM DBA_TABLESPACE_USAGE_METRICS WHERE TABLESPACE_NAME IN (SELECT TABLESPACE_NAME
-    FROM DBA_TABLESPACES WHERE CONTENTS = 'TEMPORARY')
+  sql: SELECT MAX(100 * (1 - NVL(f.free_bytes, 0) / NULLIF(t.total_bytes, 0))) FROM DBA_TABLESPACES t LEFT JOIN
+    (SELECT TABLESPACE_NAME, SUM(BYTES) AS free_bytes FROM DBA_FREE_SPACE GROUP BY TABLESPACE_NAME) f ON f.TABLESPACE_NAME
+    = t.TABLESPACE_NAME WHERE t.CONTENTS = 'TEMPORARY'
 - key: undo_retention
   shape: scalar
-  sql: SELECT VALUE FROM V$PARAMETER WHERE NAME = 'undo_retention'
+  sql: SELECT TO_NUMBER(VALUE) FROM V$PARAMETER WHERE NAME = 'UNDO_RETENTION'

@@ -18,7 +18,7 @@ JDBC 驱动默认路径：DBCheck 安装目录/drivers/gbase/jdbc-3.5.1.jar
 
 
 from modules.core.paths import PROJECT_ROOT
-from modules.driver_registry import resolve_jdbc_driver_jars
+from modules.jdbc_connector import resolve_driver_jars
 import os
 import sys
 import warnings
@@ -49,7 +49,7 @@ def resolve_gbase_driver(driver_version=''):
     否则回退 <项目根>/drivers/gbase/ 自动发现。返回 jar 绝对路径或 None。
     """
     try:
-        _resolved = resolve_jdbc_driver_jars('gbase', driver_version)
+        _resolved = resolve_driver_jars('gbase', driver_version, fallback_dirs=[_drivers_gbase_dir])
         if _resolved:
             return _resolved[0]
     except Exception:

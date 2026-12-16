@@ -42,7 +42,7 @@ metrics:
   sql: SELECT TENANT_ID, TENANT_NAME, LOCALITY, PRIMARY_ZONE FROM SYS.DBA_OB_TENANTS
 - key: ob_unit_info
   shape: rows
-  sql: SELECT UNIT_ID, TENANT_ID, ZONE, MAX_CPU, MIN_CPU FROM SYS.DBA_OB_UNITS
+  sql: SELECT UNIT_ID, TENANT_ID, ZONE, MAX_CPU, MIN_CPU FROM oceanbase.DBA_OB_UNITS
 - key: slow_query_log
   shape: rows
   sql: SHOW VARIABLES LIKE 'slow_query_log';

@@ -1003,6 +1003,24 @@ def _derive_metrics(canonical, context):
     return derived
 
 
+def _tikv_usage(rows):
+    """Maximum store usage from TiKV's human-readable size pairs."""
+    def size(value):
+        match = re.fullmatch(r'([0-9]+(?:[.][0-9]+)?) *([KMGTPE]?)(i?)B', str(value).strip(), re.I)
+        if not match:
+            return None
+        power = ' KMGTPE'.find(match[2].upper()) if match[2] else 0
+        return float(match[1]) * (1024 if match[3] else 1000) ** power
+
+    ratios = []
+    for row in rows:
+        values = {str(k).lower(): v for k, v in row.items()}
+        total, free = size(values.get('capacity')), size(values.get('available'))
+        if total and free is not None and free <= total:
+            ratios.append(100 * (1 - free / total))
+    return max(ratios, default=None)
+
+
 def fill_missing_metrics(db_type, context, conn):
     """在巡检采集后补齐规则所需的 context 键。
 
@@ -1030,6 +1048,7 @@ def fill_missing_metrics(db_type, context, conn):
         return 0
 
     try:
+        pg_version = None
         for m in metrics:
             key = m.get('key')
             if not key:
@@ -1054,16 +1073,60 @@ def fill_missing_metrics(db_type, context, conn):
             if canonical == 'pg':
                 from modules.inspection.postgresql_compat import adapt_postgresql_sql
                 sql = adapt_postgresql_sql(sql, version, key)
+            if canonical == 'ivorysql' and key in ('checkpoints_req', 'checkpoints_timed'):
+                from modules.inspection.postgresql_compat import adapt_postgresql_sql
+                try:
+                    if pg_version is None:
+                        probe = "SHOW server_version"
+                        assert_readonly_sql(probe)
+                        cur.execute(probe)
+                        versions, names = _rows_to_dicts(cur)
+                        pg_version = str(versions[0][names[0]])
+                    sql = adapt_postgresql_sql(sql, pg_version, key)
+                except Exception as error:
+                    context.setdefault('_metric_status', {})[key] = {'status': 'error', 'reason': str(error)[:300]}
+                    continue
             if assert_readonly_sql is not None:
                 try:
                     assert_readonly_sql(sql)
                 except Exception:
                     continue
             try:
+                if canonical == 'yashandb' and key == 'pga_total':
+                    probe = "SELECT COUNT(*) FROM DBA_OBJECTS WHERE OBJECT_NAME = 'V$PGASTAT'"
+                    assert_readonly_sql(probe)
+                    cur.execute(probe)
+                    objects, names = _rows_to_dicts(cur)
+                    if objects and str(objects[0][names[0]]) == '0':
+                        context.setdefault('_metric_status', {})[key] = {
+                            'status': 'not_applicable', 'reason': '当前崖山版本无 V$PGASTAT 视图'}
+                        continue
+                if canonical == 'tidb' and key == 'tidb_enable_binlog':
+                    # The first version in VERSION() is the MySQL protocol version.
+                    probe = "SELECT VERSION() AS server_version"
+                    assert_readonly_sql(probe)
+                    cur.execute(probe)
+                    versions, names = _rows_to_dicts(cur)
+                    match = re.search(r'TiDB-v(\d+)[.](\d+)', str(versions[0][names[0]]), re.I)
+                    if match and tuple(map(int, match.groups())) >= (8, 4):
+                        context.setdefault('_metric_status', {})[key] = {
+                            'status': 'not_applicable', 'reason': 'TiDB 8.4 起已移除 Binlog'}
+                        continue
+                if canonical == 'tidb' and key == 'tikv_storage_usage':
+                    probe = """SELECT @@tidb_config REGEXP '"store"[[:space:]]*:[[:space:]]*"unistore"' AS local_store"""
+                    assert_readonly_sql(probe)
+                    cur.execute(probe)
+                    stores, names = _rows_to_dicts(cur)
+                    if stores and str(stores[0][names[0]]) == '1':
+                        context.setdefault('_metric_status', {})[key] = {
+                            'status': 'not_applicable', 'reason': 'UniStore 无 TiKV 节点'}
+                        continue
                 cur.execute(sql.strip().rstrip(';').strip())
                 data, cols = _rows_to_dicts(cur)
                 shape = m.get('shape', 'rows')
-                if shape == 'scalar':
+                if shape == 'store_usage':
+                    context[key] = _tikv_usage(data)
+                elif shape == 'scalar':
                     context[key] = (data[0][cols[0]]
                                     if data and cols else None)
                 elif shape == 'map':

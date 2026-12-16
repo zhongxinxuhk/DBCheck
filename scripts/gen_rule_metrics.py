@@ -225,7 +225,7 @@ H['oceanbase'] = {
     'ob_tenant_info': dict(shape='rows',
         sql="SELECT TENANT_ID, TENANT_NAME, LOCALITY, PRIMARY_ZONE FROM SYS.DBA_OB_TENANTS"),
     'ob_unit_info': dict(shape='rows',
-        sql="SELECT UNIT_ID, TENANT_ID, ZONE, MAX_CPU, MIN_CPU FROM SYS.DBA_OB_UNITS"),
+        sql="SELECT UNIT_ID, TENANT_ID, ZONE, MAX_CPU, MIN_CPU FROM oceanbase.DBA_OB_UNITS"),
     'ob_merge_params': dict(shape='rows',
         sql="SHOW GLOBAL VARIABLES LIKE 'merge_%'"),
     'ob_replica_info': dict(shape='rows',
@@ -324,9 +324,9 @@ H['tidb'] = {
     'slow_query_count': dict(shape='scalar',
         note='依赖 SLOW_QUERY 视图与日志开启，失败自动跳过',
         sql="SELECT COUNT(*) FROM information_schema.slow_query"),
-    'tikv_storage_usage': dict(shape='scalar',
-        note='CLUSTER_STORE 视图随版本变化，失败自动跳过',
-        sql="SELECT MAX(used_size / NULLIF(capacity, 0)) * 100 FROM information_schema.cluster_store"),
+    'tikv_storage_usage': dict(shape='store_usage',
+        note='TiKV 容量和剩余空间带单位，单机 UniStore 无 TiKV 节点',
+        sql="SELECT CAPACITY, AVAILABLE FROM information_schema.TIKV_STORE_STATUS"),
     'unhealthy_region_count': dict(shape='scalar',
         note='需 PD 指标视图，失败自动跳过',
         sql="SELECT COUNT(*) FROM information_schema.cluster_config WHERE TYPE = 'pd'"),
@@ -338,33 +338,43 @@ H['tidb'] = {
             "WHERE VARIABLE_NAME = 'tidb_enable_binlog'"),
     'tidb_auto_analyze': dict(shape='scalar',
         sql="SELECT VARIABLE_VALUE FROM mysql.global_variables "
-            "WHERE VARIABLE_NAME = 'tidb_auto_analyze'"),
+            "WHERE VARIABLE_NAME = 'tidb_enable_auto_analyze'"),
 }
 
 # ---------- YashanDB（Oracle 兼容，标量） ----------
+_YAS_SPACE = (
+    " FROM DBA_TABLESPACES t LEFT JOIN "
+    "(SELECT TABLESPACE_NAME, SUM(BYTES) AS free_bytes FROM DBA_FREE_SPACE GROUP BY TABLESPACE_NAME) f "
+    "ON f.TABLESPACE_NAME = t.TABLESPACE_NAME WHERE t.CONTENTS = "
+)
+_YAS_USED = "100 * (1 - NVL(f.free_bytes, 0) / NULLIF(t.total_bytes, 0))"
 H['yasdb'] = {
-    'sga_total': dict(shape='scalar', sql="SELECT SUM(VALUE) FROM V$SGA"),
+    'sga_total': dict(shape='scalar', sql="SELECT SUM(SIZE) FROM V$SGA"),
     'pga_total': dict(shape='scalar',
         sql="SELECT VALUE FROM V$PGASTAT WHERE NAME = 'total PGA allocated'"),
     'session_limit': dict(shape='scalar',
-        sql="SELECT VALUE FROM V$PARAMETER WHERE NAME = 'processes'"),
+        sql="SELECT TO_NUMBER(VALUE) FROM V$PARAMETER WHERE NAME = 'MAX_SESSIONS'"),
     'sessions': dict(shape='scalar',
         sql="SELECT COUNT(*) FROM V$SESSION"),
-    'tablespace': dict(shape='scalar',
-        sql="SELECT NVL(MAX(USED_PERCENT), 0) FROM DBA_TABLESPACE_USAGE_METRICS"),
+    'tablespace': dict(shape='rows',
+        sql="SELECT t.TABLESPACE_NAME, " + _YAS_USED + " AS USED_PCT" + _YAS_SPACE + "'PERMANENT'"),
     'temp_ts_usage': dict(shape='scalar',
-        sql="SELECT NVL(MAX(USED_PERCENT), 0) FROM DBA_TABLESPACE_USAGE_METRICS "
-            "WHERE TABLESPACE_NAME IN (SELECT TABLESPACE_NAME FROM DBA_TABLESPACES WHERE CONTENTS = 'TEMPORARY')"),
+        sql="SELECT MAX(" + _YAS_USED + ")" + _YAS_SPACE + "'TEMPORARY'"),
     'undo_retention': dict(shape='scalar',
-        sql="SELECT VALUE FROM V$PARAMETER WHERE NAME = 'undo_retention'"),
+        sql="SELECT TO_NUMBER(VALUE) FROM V$PARAMETER WHERE NAME = 'UNDO_RETENTION'"),
     'invalid_cnt': dict(shape='scalar',
         sql="SELECT COUNT(*) FROM DBA_OBJECTS WHERE STATUS <> 'VALID'"),
     'log_mode': dict(shape='scalar',
         sql="SELECT LOG_MODE FROM V$DATABASE"),
-    'lock_blocking': dict(shape='scalar',
-        sql="SELECT COUNT(*) FROM V$LOCK WHERE BLOCK = 1"),
-    'lock_deadlock': dict(shape='scalar',
-        sql="SELECT 0"),
+    'lock_blocking': dict(shape='rows',
+        sql="SELECT SID, WAIT_EVENT FROM V$SESSION WHERE LOCKWAIT IS NOT NULL"),
+    'lock_deadlock': dict(shape='rows',
+        note='仅统计当前两个会话相互等待的锁，不含历史死锁',
+        sql="SELECT DISTINCT a.SID, b.SID AS OTHER_SID FROM V$LOCK a "
+            "JOIN V$LOCK b ON a.ID1=b.ID1 AND a.ID2=b.ID2 AND a.SID<b.SID "
+            "JOIN V$LOCK c ON c.SID=b.SID JOIN V$LOCK d ON d.SID=a.SID "
+            "AND c.ID1=d.ID1 AND c.ID2=d.ID2 "
+            "WHERE a.REQUEST>0 AND b.LMODE>0 AND c.REQUEST>0 AND d.LMODE>0"),
     'sys_privs': dict(shape='scalar',
         sql="SELECT COUNT(*) FROM DBA_SYS_PRIVS WHERE PRIVILEGE LIKE '%ANY%'"),
     'default_pws': dict(shape='scalar',

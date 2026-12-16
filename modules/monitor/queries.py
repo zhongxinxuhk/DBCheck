@@ -162,6 +162,30 @@ LIMIT 50
 #     total = 累计（原样）
 #   另修：executions > 0 过滤未执行 SQL；NVL(module) 防 NULL 行被静默丢弃；
 #   child_number = 0 只取父游程，避免同一 SQL 重复出现。
+YASHAN_SLOW_QUERY_SQL = """
+SELECT * FROM (
+  SELECT SUBSTR(sql_text, 1, 200) AS sql_text,
+         ROUND(elapsed_time / 1000000 / NULLIF(executions, 0), 3) AS avg_time_s,
+         NULL AS max_time_s, executions AS exec_count,
+         ROUND(elapsed_time / 1000000, 3) AS total_time_s,
+         parsing_schema_name AS schema_name, sql_id AS digest
+  FROM v$sql WHERE executions > 0 AND parsing_schema_name NOT IN ('SYS', 'SYSTEM')
+  ORDER BY elapsed_time DESC
+) WHERE ROWNUM <= 30
+"""
+
+YASHAN_CONNECTION_SQL = """
+SELECT * FROM (
+  SELECT username, username AS database_name, cli_hostname AS host, program AS command,
+         CASE WHEN lockwait IS NOT NULL THEN 'blocked' ELSE LOWER(status) END AS state,
+         SUBSTR(dtext, 1, 200) AS current_sql,
+         COUNT(*) OVER (PARTITION BY username) AS user_conn_count,
+         COUNT(*) OVER () AS total_connections
+  FROM v$session WHERE username IS NOT NULL
+  ORDER BY sid
+) WHERE ROWNUM <= 50
+"""
+
 ORACLE_SLOW_QUERY_SQL = """
 SELECT * FROM (
   SELECT
@@ -342,11 +366,11 @@ LIMIT 50
 # ═══════════════════════════════════════════════════════════════
 TIDB_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTRING(query, 1, 200) AS sql_text,
-    ROUND(avg_latency, 3) AS avg_time_s,
-    ROUND(max_latency, 3) AS max_time_s,
-    SUM_COUNT AS exec_count,
-    ROUND(total_latency, 3) AS total_time_s,
+    SUBSTRING(DIGEST_TEXT, 1, 200) AS sql_text,
+    ROUND(avg_latency / 1000000000, 3) AS avg_time_s,
+    ROUND(max_latency / 1000000000, 3) AS max_time_s,
+    EXEC_COUNT AS exec_count,
+    ROUND(SUM_LATENCY / 1000000000, 3) AS total_time_s,
     SCHEMA_NAME AS schema_name,
     DIGEST AS digest
 FROM information_schema.CLUSTER_STATEMENTS_SUMMARY
@@ -364,7 +388,7 @@ SELECT
     1 AS exec_count,
     ROUND(time, 3) AS total_time_s,
     db AS schema_name,
-    id::text AS digest
+    CAST(id AS CHAR) AS digest
 FROM information_schema.processlist
 WHERE info IS NOT NULL
   AND info NOT LIKE 'COMMIT%'
@@ -395,27 +419,29 @@ LIMIT 50
 # ═══════════════════════════════════════════════════════════════
 
 # 慢查询：GBase 8s 无语句级统计视图，用「当前等待中会话」近似（等待即慢）。
-GBASE_SLOW_QUERY_SQL = """
-SELECT
+# syssessions exposes wait flags, not elapsed wait times.
+_GBASE_WAIT = ("s.is_wlock = 1 OR s.is_wlatch = 1 OR s.is_wbuff = 1 "
+               "OR s.is_wckpt = 1 OR s.is_wlogbuf = 1 OR s.is_wtrans = 1")
+GBASE_SLOW_QUERY_SQL = f"""
+SELECT FIRST 30
     s.sid AS digest,
     TRIM(s.username) AS username,
-    COALESCE(w.wait_time, 0) AS avg_time_s,
-    COALESCE(w.wait_time, 0) AS max_time_s,
+    CAST(NULL AS FLOAT) AS avg_time_s,
+    CAST(NULL AS FLOAT) AS max_time_s,
     1 AS exec_count,
-    COALESCE(w.wait_time, 0) AS total_time_s,
+    CAST(NULL AS FLOAT) AS total_time_s,
     COALESCE(TRIM(d.odb_dbname), '-') AS schema_name,
-    '等待中的会话（wait_time 秒）' AS sql_text
-FROM sysmaster:sysseswait w
-  LEFT JOIN sysmaster:syssessions s ON s.sid = w.sid
-  LEFT JOIN sysmaster:sysopendb d ON d.odb_sessionid = w.sid AND d.is_current = 'Y'
-LIMIT 30
+    'Waiting session' AS sql_text
+FROM sysmaster:syssessions s
+  LEFT JOIN sysmaster:sysopendb d ON d.odb_sessionid = s.sid AND d.odb_iscurrent = 'Y'
+WHERE {_GBASE_WAIT}
 """
 
-GBASE_CONNECTION_SQL = """
-SELECT
+GBASE_CONNECTION_SQL = f"""
+SELECT FIRST 50
     TRIM(s.username) AS username,
     COALESCE(TRIM(d.odb_dbname), '-') AS database_name,
-    CASE WHEN w.sid IS NOT NULL THEN 'waiting'
+    CASE WHEN {_GBASE_WAIT} THEN 'waiting'
          WHEN s.sid = dbinfo('sessionid') THEN 'active'
          ELSE 'idle' END AS state,
     0 AS duration_h,
@@ -424,10 +450,8 @@ SELECT
         AS user_conn_count,
     (SELECT COUNT(*) FROM sysmaster:syssessions) AS total_connections
 FROM sysmaster:syssessions s
-  LEFT JOIN sysmaster:sysopendb d ON d.odb_sessionid = s.sid AND d.is_current = 'Y'
-  LEFT JOIN sysmaster:sysseswait w ON w.sid = s.sid
+  LEFT JOIN sysmaster:sysopendb d ON d.odb_sessionid = s.sid AND d.odb_iscurrent = 'Y'
 ORDER BY s.sid
-LIMIT 50
 """
 
 # ═══════════════════════════════════════════════════════════════
@@ -610,6 +634,7 @@ SLOW_QUERY_TEMPLATES = {
     'pg': PG_SLOW_QUERY_SQL,
     'ivorysql': PG_SLOW_QUERY_SQL,
     'oracle': ORACLE_SLOW_QUERY_SQL,
+    'yashandb': YASHAN_SLOW_QUERY_SQL,
     'sqlserver': SQLSERVER_SLOW_QUERY_SQL,
     'dm': DM_SLOW_QUERY_SQL,
     'tidb': TIDB_SLOW_QUERY_SQL,
@@ -619,7 +644,7 @@ SLOW_QUERY_TEMPLATES = {
     'clickhouse': CLICKHOUSE_SLOW_QUERY_SQL,
     # OceanBase MySQL 租户兼容 performance_schema.events_statements_summary_by_digest（4.x），
     # 复用 MySQL 慢查询 SQL；老版本 OB 无该表时走 fallback（processlist 版）。
-    'oceanbase': MYSQL_SLOW_QUERY_SQL,
+    'oceanbase': MYSQL_SLOW_QUERY_FALLBACK_SQL,
     # ── PG 线协议国产/衍生库：pg_stat_statements + pg_stat_activity fallback，统一复用 PG 慢查询 SQL ──
     # 此前 kingbase/highgo/opengauss/greenplum/halodb/vastbase（及 hgdb/uxdb 别名映射）全部漏注册 →
     # 慢查询明细恒为「不支持的类型」，大屏慢查询 tab 一律显示「可能不支持慢查询采集」。
@@ -649,7 +674,6 @@ SLOW_QUERY_FALLBACK_TEMPLATES = {
     # Oracle 部分版本的 V$SQL 不提供单次最大耗时。
     'oracle': ORACLE_SLOW_QUERY_FALLBACK_SQL,
     # OB processlist 版 fallback：performance_schema 不可用/老版本 OB 的兜底（100% 兼容）
-    'oceanbase': MYSQL_SLOW_QUERY_FALLBACK_SQL,
     # PG 线协议衍生库：pg_stat_statements 未安装时统一用 pg_stat_activity fallback
     'hgdb': PG_SLOW_QUERY_FALLBACK_SQL,
     'kingbase': PG_SLOW_QUERY_FALLBACK_SQL,
@@ -671,6 +695,7 @@ CONNECTION_TEMPLATES = {
     'pg': PG_CONNECTION_SQL,
     'ivorysql': PG_CONNECTION_SQL,
     'oracle': ORACLE_CONNECTION_SQL,
+    'yashandb': YASHAN_CONNECTION_SQL,
     'sqlserver': SQLSERVER_CONNECTION_SQL,
     'dm': DM_CONNECTION_SQL,
     'tidb': TIDB_CONNECTION_SQL,
@@ -728,6 +753,7 @@ MAX_CONN_QUERY_SQL = {
     'postgresql': "SELECT setting::int AS max_conn FROM pg_settings WHERE name = 'max_connections'",
     'pg': "SELECT setting::int AS max_conn FROM pg_settings WHERE name = 'max_connections'",
     'ivorysql': "SELECT setting::int AS max_conn FROM pg_settings WHERE name = 'max_connections'",
+    'yashandb': "SELECT VALUE AS max_conn FROM v$parameter WHERE NAME = 'MAX_SESSIONS'",
     'oracle': "SELECT TO_NUMBER(VALUE) AS max_conn FROM v$parameter WHERE NAME = 'sessions'",  # 会话上限；processes 只是进程上限
     'sqlserver': ("SELECT COALESCE(NULLIF(CONVERT(int, value_in_use), 0), @@MAX_CONNECTIONS) "
                   "AS max_conn FROM sys.configurations WHERE name = 'user connections'"),

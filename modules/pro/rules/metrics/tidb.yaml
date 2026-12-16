@@ -21,14 +21,14 @@ metrics:
   note: 依赖 SLOW_QUERY 视图与日志开启，失败自动跳过
 - key: tidb_auto_analyze
   shape: scalar
-  sql: SELECT VARIABLE_VALUE FROM mysql.global_variables WHERE VARIABLE_NAME = 'tidb_auto_analyze'
+  sql: SELECT VARIABLE_VALUE FROM mysql.global_variables WHERE VARIABLE_NAME = 'tidb_enable_auto_analyze'
 - key: tidb_enable_binlog
   shape: scalar
   sql: SELECT VARIABLE_VALUE FROM mysql.global_variables WHERE VARIABLE_NAME = 'tidb_enable_binlog'
 - key: tikv_storage_usage
-  shape: scalar
-  sql: SELECT MAX(used_size / NULLIF(capacity, 0)) * 100 FROM information_schema.cluster_store
-  note: CLUSTER_STORE 视图随版本变化，失败自动跳过
+  shape: store_usage
+  sql: SELECT CAPACITY, AVAILABLE FROM information_schema.TIKV_STORE_STATUS
+  note: TiKV 容量和剩余空间带单位，单机 UniStore 无 TiKV 节点
 - key: unhealthy_region_count
   shape: scalar
   sql: SELECT COUNT(*) FROM information_schema.cluster_config WHERE TYPE = 'pd'

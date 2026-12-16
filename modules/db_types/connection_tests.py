@@ -214,7 +214,7 @@ def test_dm_connection(host, port, user, password, driver_version=''):
 def test_yashandb_connection(host, port, user, password, database='yashandb', driver_version=''):
     """测试 YashanDB 连接（统一 JDBC 子进程隔离；JDBC 不可用回退 yasdb）。
 
-    YashanDB 官方驱动 com.yashandb.jdbc.Driver / jdbc:yashandb://；
+    YashanDB 官方驱动 com.yashandb.jdbc.Driver / jdbc:yasdb://；
     与巡检引擎同一套统一连接层。
     """
     return run_jdbc_test_subprocess('yashandb', {

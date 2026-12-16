@@ -520,7 +520,7 @@ def _test_kingbase_jdbc(payload):
 def _test_yashandb_jdbc(payload):
     """YashanDB JDBC 连接测试——统一连接层优先，回退 yasdb 原生驱动。
 
-    YashanDB 官方驱动 com.yashandb.jdbc.Driver，URL jdbc:yashandb://
+    YashanDB 官方驱动 com.yashandb.jdbc.Driver，URL jdbc:yasdb://
     （catalog key：yashandb）。原生回退依赖 pip 包 yasdb。
     """
     _host = payload.get('host')
@@ -550,7 +550,7 @@ def _test_yashandb_jdbc(payload):
                                       (_meta or {}).get('error') or 'JDBC 连接失败')
         _cur = _conn.cursor()
         try:
-            _cur.execute('SELECT 1')
+            _cur.execute('SELECT 1 FROM DUAL')
             _cur.fetchall()
         finally:
             _cur.close()
@@ -572,7 +572,7 @@ def _yashandb_fallback(host, port, user, password, database, reason):
                            port=int(port))
         _cur = _c.cursor()
         try:
-            _cur.execute('SELECT 1')
+            _cur.execute('SELECT 1 FROM DUAL')
             _cur.fetchall()
             return True, 'YashanDB 连接成功（yasdb 原生回退）'
         finally:

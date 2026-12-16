@@ -24,6 +24,7 @@ for (const type of types) {
   assert.equal(data.user, 'user');
   assert.equal(data.password, 'p@ss');
 }
+assert.equal(parse('jdbc:yasdb://db:1688/', 'yashandb').port, 1688);
 const sql = parse('jdbc:sqlserver://db:1433;databaseName=demo;encrypt=true;trustServerCertificate=false;', 'sqlserver_jdbc');
 assert.equal(sql.database, 'demo');
 assert.equal(sql.encrypt, true);

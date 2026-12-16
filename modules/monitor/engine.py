@@ -110,6 +110,7 @@ def _probe_sql(db_type):
     return {
         'oracle': 'SELECT 1 FROM DUAL',
         'dm': 'SELECT 1 FROM DUAL',
+        'yashandb': 'SELECT 1 FROM DUAL',
         'db2': 'SELECT 1 FROM SYSIBM.SYSDUMMY1',
         'gbase': 'SELECT FIRST 1 1 FROM systables',
     }.get(db_type, 'SELECT 1')
