@@ -1996,7 +1996,13 @@ def get_baselines_by_db_type(db_type: str, enabled_only: bool = True, db_path: s
                        'ORDER BY CASE WHEN LOWER(db_type)=? THEN 0 ELSE 1 END, id', (*types,target))
         merged = {}
         for row in cursor.fetchall():
-            merged.setdefault(row['param_name'], dict(row))
+            baseline = dict(row)
+            # Existing installations keep seeded baseline rows. Only translate
+            # the exact old Db2 default, leaving custom SQL and thresholds intact.
+            if (baseline['db_type'] == 'db2' and baseline['param_name'] == 'MON_ACT_METRICS'
+                    and baseline['query_sql'] == "SELECT value FROM SYSIBMADM.DBMCFG WHERE name='mon_act_metrics'"):
+                baseline['query_sql'] = "SELECT value FROM SYSIBMADM.DBCFG WHERE name='mon_act_metrics'"
+            merged.setdefault(row['param_name'], baseline)
         return sorted((row for row in merged.values() if not enabled_only or row['enabled']),
                       key=lambda row: row['param_name'])
 

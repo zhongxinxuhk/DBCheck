@@ -127,7 +127,7 @@
   },
   {
     "param_name": "MON_ACT_METRICS",
-    "query_sql": "SELECT value FROM SYSIBMADM.DBMCFG WHERE name='mon_act_metrics'",
+    "query_sql": "SELECT value FROM SYSIBMADM.DBCFG WHERE name='mon_act_metrics'",
     "operator": "!=",
     "expected_value": "NONE",
     "risk_level": "MEDIUM",
