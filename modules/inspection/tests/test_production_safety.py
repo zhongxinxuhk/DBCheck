@@ -14,6 +14,37 @@ from modules.inspection import sql_safety
 
 
 class ProductionSafetyTests(unittest.TestCase):
+    def test_oceanbase_bounded_text_keeps_unicode_and_converter_isolation(self):
+        driver = type('Connection', (), {'__module__': 'jaydebeapi'})
+        raw = driver()
+        shared = {4: object()}
+        raw._converters, raw.jconn = shared, Mock()
+        conn = sql_safety.InspectionConnection(raw, 'oceanbase')
+        try:
+            converter = raw._converters[12]
+            self.assertNotIn(12, shared)
+            self.assertIs(raw._converters[4], shared[4])
+            rs = Mock()
+            rs.getObject.return_value = None
+            self.assertIsNone(converter(rs, 1))
+            rs.getBytes.assert_not_called()
+            error = type('java.lang.StringIndexOutOfBoundsException', (Exception,), {})
+            rs.getObject.side_effect = error('begin 0, end 444, length 300')
+            for text in ('文' * 72 + 'a' * 228, '中文😀'):
+                rs.getBytes.return_value = text.encode()
+                self.assertEqual(converter(rs, 1), text)
+            limit = sql_safety.CELL_LIMIT
+            rs.getBytes.return_value = ('文' * limit).encode()[:limit]
+            self.assertEqual(converter(rs, 1), '文' * (limit // 3))
+            rs.getBytes.return_value = bytes([255])
+            with self.assertRaises(UnicodeDecodeError):
+                converter(rs, 1)
+            rs.getObject.side_effect = RuntimeError('connection closed')
+            with self.assertRaisesRegex(RuntimeError, 'connection closed'):
+                converter(rs, 1)
+        finally:
+            conn.close()
+
     def test_comment_removal_preserves_quoted_sql(self):
         sql = "SELECT '2026--11', '/*literal*/', [a--b] FROM SYS.DATABASES -- comment\n"
         cleaned = sql_safety.strip_sql_comments(sql)
