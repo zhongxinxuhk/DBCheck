@@ -545,6 +545,22 @@ class InspectionCursor:
                 raw.close()
 
 
+def _oceanbase_text(result, column):
+    """Read a bounded OceanBase text cell without confusing bytes with characters."""
+    try:
+        return result.getObject(column)
+    except Exception as error:
+        # Connector/J 2.4.x indexes decoded text with the wire byte count when
+        # maxFieldSize is set. Re-read only this cell, never repeat the query.
+        if type(error).__name__ != 'java.lang.StringIndexOutOfBoundsException':
+            raise
+        import codecs
+        data = bytes(result.getBytes(column))
+        # A byte limit can split the final UTF-8 sequence. Invalid interior
+        # bytes and incomplete untruncated values must still raise.
+        return codecs.utf_8_decode(data, 'strict', len(data) < CELL_LIMIT)[0]
+
+
 class _BoundedJDBC:
     """Apply limits before JayDeBeApi executes a newly prepared statement."""
     def __init__(self, native, row_limit, query_timeout):
@@ -578,6 +594,12 @@ class InspectionConnection:
         self.metadata_only = metadata_only
         self.kind = normalize_db_type(kind).lower()
         self.family = db_family(kind)
+        if self.kind == 'oceanbase' and type(raw).__module__ == 'jaydebeapi':
+            # JayDeBeApi shares its default converter map across connections.
+            # Override only unhandled JDBC CHAR/VARCHAR types on this connection.
+            raw._converters = raw._converters.copy()
+            for code in (1, 12, -1, -15, -9, -16):
+                raw._converters.setdefault(code, _oceanbase_text)
         if self.family in {"tidb", "oceanbase", "gbase8a", "tdsqlc_mysql"}:
             self.family = "mysql"
         self.warnings = []
