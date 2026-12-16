@@ -106,7 +106,9 @@ class HistoryXlsxTests(unittest.TestCase):
                                         'report_path':str(self.path)}, {'parameters':[{'name':'processes','value':128},
                                                                                  {'name':'extra_captured_parameter','value':600}]})
             database=archive(self.identity)
-            database.observe(self.identity,'native',{'parameters':{'status':'collected','rows':[{'name':'processes','value':999}]}})
+            # A three-digit marker can also appear inside a capture timestamp.
+            later_value = 999876543
+            database.observe(self.identity,'native',{'parameters':{'status':'collected','rows':[{'name':'processes','value':later_value}]}})
             self.inventory.records['native']['metadata']['owner']='LATER_OWNER'
         response=self.post()
         job=response.json['job']
@@ -115,7 +117,7 @@ class HistoryXlsxTests(unittest.TestCase):
         values=str(list(workbook['数据库参数表'].values))
         self.assertIn('128',values)
         self.assertIn('extra_captured_parameter',values)
-        self.assertNotIn('999',values)
+        self.assertNotIn(str(later_value),values)
         self.assertNotIn('LATER_OWNER',str(list(workbook['全品类数据库资产底账清单'].values)))
         self.assertIn('original-run',str(list(workbook['数据库参数表'].values)))
         original_bytes=self.workbook(job)[1]
