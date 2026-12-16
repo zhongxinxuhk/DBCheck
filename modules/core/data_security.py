@@ -22,6 +22,15 @@ _DENIED = set(
         'RELEASE_LOCK OPENROWSET OPENDATASOURCE DBLINK_EXEC '
     ).split()
 )
+# Database session identity and fixed metadata used by the monitor templates.
+_MONITOR_CALLS = {
+    'PG_BACKEND_PID': r'\(\s*\)',
+    'PG_LS_ARCHIVE_STATUSDIR': r'\(\s*\)',
+    'CONNECTION_ID': r'\(\s*\)',
+    'CURRENTDATABASE': r'\(\s*\)',
+    'TOSTRING': r'\(\s*(?:event_time|query_id)\s*\)',
+    'TOUINT32': r'\(\s*value\s*\)',
+}
 _READ_FUNCTIONS = set(
     (
         'AGENT_DATETIME DM_IO_VIRTUAL_FILE_STATS DATEPART CURRENT_USER REGEXP_LIKE SUSER_NAME SYSTEM_USER ORIGINAL_LOGIN APP_NAME HOST_NAME LOGINPROPERTY USER DATABASE FN_VIRTUALFILESTATS FN_VIRTUAL_FILE_STATS FN_AGENT_DATETIME PARSENAME IS_MEMBER COUNT SUM MIN MAX AVG ROUND FLOOR CEIL CEILING ABS MOD TRUNC COALESCE NULLIF NVL  '
@@ -121,10 +130,9 @@ def assert_readonly_sql(sql):
         if match:
             token = match.group().upper()
             suffix = sql[i + len(token):].lstrip()
-            if suffix.startswith('(') and token in {'PG_BACKEND_PID', 'PG_LS_ARCHIVE_STATUSDIR'}:
-                # PostgreSQL built-ins for session identity and the fixed WAL archive status directory.
-                if sql[:i].rstrip().endswith('.') or not re.match(r'\(\s*\)', suffix):
-                    raise ValueError('只允许无参数的 PostgreSQL 内置查询函数')
+            if suffix.startswith('(') and token in _MONITOR_CALLS:
+                if sql[:i].rstrip().endswith('.') or not re.match(_MONITOR_CALLS[token], suffix, re.I):
+                    raise ValueError('不支持的监控函数调用: ' + token)
             elif suffix.startswith('(') and token not in _READ_FUNCTIONS:
                 raise ValueError('未知函数须经只读审查后加入白名单: ' + token)
             tokens.append(token)
