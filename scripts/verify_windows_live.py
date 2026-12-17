@@ -118,14 +118,20 @@ def run(root, archive):
     pg = max(Path(os.environ['ProgramFiles']).glob('PostgreSQL/*/bin/initdb.exe'),
              key=lambda p: int(p.parents[1].name)).parent
     password = secrets.token_hex(20)
-    pwfile = root / 'pgpw'
+    # initdb drops the Administrators SID. Grant only this runner's user SID.
+    pg_root = root / 'postgres'
+    pg_root.mkdir()
+    sid = subprocess.check_output(['whoami', '/user', '/fo', 'csv', '/nh'],
+                                  text=True).strip().split(',')[-1].strip('"')
+    subprocess.run(['icacls', pg_root, '/grant', f'*{sid}:(OI)(CI)M'], check=True)
+    pwfile = pg_root / 'pgpw'
     pwfile.write_text(password, encoding='ascii')
-    cluster = root / 'cluster'
+    cluster = pg_root / 'cluster'
     subprocess.run([pg / 'initdb.exe', '-D', cluster, '-U', 'dbpulse', '-A', 'scram-sha-256',
                     '--pwfile', pwfile, '--locale=C', '-E', 'UTF8'], check=True, timeout=90)
     pwfile.unlink()
     ctl = [pg / 'pg_ctl.exe', '-D', cluster, '-w']
-    subprocess.run(ctl + ['-l', root / 'pg.log', '-o', '-h 127.0.0.1 -p 55439', 'start'],
+    subprocess.run(ctl + ['-l', pg_root / 'pg.log', '-o', '-h 127.0.0.1 -p 55439', 'start'],
                    check=True, timeout=90)
     env = os.environ.copy()
     for key in ('JAVA_HOME', 'PYTHONHOME', 'PYTHONPATH', 'CLASSPATH'):
@@ -168,5 +174,5 @@ def run(root, archive):
 if __name__ == '__main__':
     if not __debug__ or os.getenv('RUNNER_OS') != 'Windows' or os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted':
         raise SystemExit('Requires a disposable hosted Windows runner with assertions enabled')
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(dir=os.environ['RUNNER_TEMP']) as folder:
         run(Path(folder), Path(sys.argv[1]))
