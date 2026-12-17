@@ -13,7 +13,7 @@ from urllib.parse import quote
 import xml.etree.ElementTree as ET
 import zipfile
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'build'))
 from release_pipeline import command, unpack
@@ -43,12 +43,26 @@ def verify(page, password):
     api = page.request
     login = api.post(BASE + '/api/um/auth/login', data=dict(username='admin', password='admin123'))
     assert login.ok and login.json()['code'] == 0, login.status
-    page.goto(BASE + '/')
+    # Hold the cold-start request until the user has asked to open the dialog.
+    pending = []
+    page.route('**/api/db_types', lambda route: pending.append(route))
+    page.goto(BASE + '/', wait_until='domcontentloaded')
     page.wait_for_function("typeof showAddDatasourceModal === 'function'")
     types = api.get(BASE + '/api/db_types')
     assert types.ok, types.status
     print('Registered types', [x['value'] for x in types.json()])
-    page.wait_for_function("window.dbTypes?.some(t => t.value === 'pg')", timeout=90000)
+    page.wait_for_function("typeof loadingDbTypes !== 'undefined'")
+    page.evaluate("() => { window.opening = showAddDatasourceModal(); }")
+    assert not page.locator('#ds-db-type').count()
+    # Other panels can independently fetch the same endpoint.
+    assert page.evaluate('loadDbTypes() === loadingDbTypes')
+    assert pending
+    for route in pending:
+        route.continue_()
+    page.unroute('**/api/db_types')
+    page.evaluate('window.opening')
+    page.wait_for_selector('#ds-db-type option[value="pg"]', state='attached')
+    print('Cold-start dialog loaded after delayed response')
     headers = {'X-CSRF-Token': page.locator('meta[name="csrf-token"]').get_attribute('content')}
 
     def post(path, **data):
@@ -61,7 +75,6 @@ def verify(page, password):
         assert response.ok, response.status
         return response
 
-    page.evaluate('showAddDatasourceModal()')
     page.select_option('#ds-db-type', 'pg')
     page.fill('#ds-label', 'QA-PG')
     page.locator('details:has(#ds-url) summary').click()
@@ -158,10 +171,9 @@ def run(root, archive):
                     assert server.poll() is None, server.returncode
                     try:
                         return page.request.get(BASE, timeout=3000).status < 500
-                    except driver_api_error:
+                    except PlaywrightError:
                         return False
 
-                from playwright.sync_api import Error as driver_api_error
                 wait_for(ready)
                 print('Frozen web server ready')
                 verify(page, password)
