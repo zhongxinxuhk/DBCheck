@@ -7375,7 +7375,15 @@ function formatBytes(bytes) {
         }
       }
 
-      function showAddDatasourceModal(existingDs) {
+      async function ensureDatasourceTypes() {
+        if (!window.dbTypes?.length) await loadDbTypes();
+        if (window.dbTypes?.length) return true;
+        alert('数据库类型加载失败，请稍后重试');
+        return false;
+      }
+
+      async function showAddDatasourceModal(existingDs) {
+        if (!window.dbTypes?.length && !await ensureDatasourceTypes()) return;
         if (!existingDs) { _editDsPassword = ''; _editDsPort = 0; _editSshPassword = ''; _editingDatasourceId = ''; }
         document.getElementById('datasource-modal-backdrop')?.remove();
         const isEdit = !!existingDs;
@@ -8004,6 +8012,7 @@ function formatBytes(bytes) {
       }
 
       async function editDatasource(id) {
+        if (!await ensureDatasourceTypes()) return;
         try {
           const res = await fetch('/api/pro/datasources/' + id + '/decrypt');
           const data = await res.json();
@@ -8016,7 +8025,7 @@ function formatBytes(bytes) {
             _editSshPassword = ds.ssh_password || '';
             _editingDatasourceId = id;  // 编辑态：saveDatasource 据此走 PUT 更新
             // 先获取原始密码用于编辑
-            showAddDatasourceModal(ds);
+            await showAddDatasourceModal(ds);
             // 填充表单
             setTimeout(() => {
               document.getElementById('ds-db-type').value = ds.db_type || 'mysql';
@@ -31671,10 +31680,21 @@ const STATIC_DB_PH_MAP = {'sqlserver':'master','sqlserver_jdbc':'master','pg':'p
 
 
   // 加载数据库类型列表（内置 + 插件）
-  async function loadDbTypes() {
+  let loadingDbTypes;
+  function loadDbTypes() {
+    if (!loadingDbTypes) {
+      loadingDbTypes = refreshDbTypes().finally(() => { loadingDbTypes = null; });
+    }
+    return loadingDbTypes;
+  }
+
+  async function refreshDbTypes() {
     try {
       const res = await fetch('/api/db_types');
-      window.dbTypes = await res.json();
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const types = await res.json();
+      if (!Array.isArray(types) || !types.length) throw new Error('数据库类型列表为空');
+      window.dbTypes = types;
       rebuildDbMetaMaps();
       generateDbTypeCards();
       populateDbTypeDropdowns();
