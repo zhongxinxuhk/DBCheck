@@ -23726,14 +23726,25 @@ async function executeFixSql(taskId, sql) {
   .mon-heat-4 { background:#b71c1c;color:#ff8a80; }
 
   /* SQL 文本截断 */
-  .mon-sql-text {
-    max-width:350px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:'Courier New',monospace;font-size:12px;
+  .mon-sql-text { max-width:350px; }
+  .mon-sql-copy {
+    display:flex; align-items:center; gap:8px; width:100%; min-width:0; max-width:350px;
+    background:none; border:0; padding:4px 0; color:inherit; cursor:copy; text-align:left;
+    font:12px/1.55 ui-monospace,Consolas,monospace;
   }
-  .mon-sql-text:hover {
-    white-space:normal;word-break:break-all;max-width:none;
-    position:absolute;z-index:10;background:var(--surface);border:1px solid var(--border);border-radius:4px;padding:4px 8px;
-    box-shadow:0 2px 8px rgba(0,0,0,0.3);
+  .mon-sql-copy span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+  .mon-sql-copy small { flex:none; color:var(--text-muted); font:12px sans-serif; }
+  .mon-sql-copy:is(:hover,:focus-visible) small { color:var(--primary); text-decoration:underline; }
+  #slow-sql-preview {
+    position:fixed; z-index:999999; box-sizing:border-box; width:min(640px,calc(100vw - 24px));
+    padding:12px 16px; border-radius:10px; background:var(--surface); color:var(--text);
+    border:1px solid var(--border); box-shadow:0 8px 28px #0003; overflow:auto;
   }
+  #slow-sql-preview pre {
+    margin:6px 0 0; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text;
+    background:none; color:inherit; font:13px/1.6 ui-monospace,Consolas,monospace;
+  }
+  #slow-sql-preview small { color:var(--text-muted); }
 
   /* ═══ 实时监控 redesign 2026-06 ═══ */
 
@@ -29055,6 +29066,7 @@ async function deleteBackupHistory(recordId) {
       resetMonitorCountdown();
       return data;
     }).catch(error => {
+      if (kind === 'slow') hideSlowSql();
       const table = document.getElementById(kind === 'slow' ? 'monitor-slow-table-body' : 'monitor-conn-session-body');
       table.innerHTML = '<tr><td colspan="' + (kind === 'slow' ? 9 : 4) + '">监控数据加载失败：'
         + escHtml(error.message) + '</td></tr>';
@@ -29215,7 +29227,80 @@ async function deleteBackupHistory(recordId) {
     a.click(); setTimeout(() => URL.revokeObjectURL(url), 0);
   }
 
+  // Keep the preview outside the scrolling table so its size never changes row layout.
+  let slowSqlAnchor, slowSqlRect, slowSqlHideTimer;
+  function hideSlowSql() {
+    clearTimeout(slowSqlHideTimer);
+    slowSqlAnchor?.removeAttribute('aria-describedby');
+    slowSqlAnchor = null;
+    document.getElementById('slow-sql-preview')?.remove();
+  }
+
+  function deferHideSlowSql() {
+    clearTimeout(slowSqlHideTimer);
+    slowSqlHideTimer = setTimeout(hideSlowSql, 180);
+  }
+
+  function showSlowSql(button, sql) {
+    hideSlowSql();
+    slowSqlAnchor = button;
+    const panel = document.createElement('div');
+    panel.id = 'slow-sql-preview';
+    panel.setAttribute('role', 'tooltip');
+    button.setAttribute('aria-describedby', panel.id);
+    const hint = document.createElement('small');
+    hint.textContent = '点击摘要复制采集文本 · Esc 关闭' +
+      (Array.from(sql).length >= 4000 ? ' · 已达采集上限，内容可能截断' : '');
+    const code = document.createElement('pre');
+    code.textContent = sql;
+    panel.append(hint, code);
+    panel.onmouseenter = () => clearTimeout(slowSqlHideTimer);
+    panel.onmouseleave = deferHideSlowSql;
+    document.body.append(panel);
+    const rect = button.getBoundingClientRect();
+    slowSqlRect = rect;
+    const below = innerHeight - rect.bottom;
+    const above = rect.top;
+    panel.style.maxHeight = Math.max(60, Math.min(innerHeight * .55, Math.max(above, below) - 20)) + 'px';
+    panel.style.left = Math.max(12, Math.min(rect.left, innerWidth - panel.offsetWidth - 12)) + 'px';
+    panel.style.top = (below >= above ? rect.bottom + 5 : rect.top - panel.offsetHeight - 5) + 'px';
+  }
+
+  async function copySlowSql(button, sql) {
+    try {
+      await navigator.clipboard.writeText(sql);
+    } catch {
+      const field = document.createElement('textarea');
+      field.style.cssText = 'position:fixed;left:-9999px;top:0';
+      field.value = sql;
+      document.body.append(field);
+      field.select();
+      let copied = false;
+      try { copied = document.execCommand('copy'); } catch { /* manual selection below */ }
+      field.remove();
+      if (!copied) {
+        if (button.isConnected) showSlowSql(button, sql);
+        toastError('复制失败，请在预览中选中 SQL 手动复制');
+        return;
+      }
+    }
+    toastSuccess(Array.from(sql).length >= 4000 ? '已复制 4000 字符，原 SQL 可能更长' : '已复制 SQL 采集文本');
+  }
+
+  document.addEventListener('keydown', e => {
+    if (slowSqlAnchor && e.key === 'Escape') hideSlowSql();
+  });
+  document.addEventListener('scroll', e => {
+    if (!slowSqlAnchor || document.getElementById('slow-sql-preview')?.contains(e.target)) return;
+    // A scroll event queued before focus can arrive after the preview is positioned.
+    const rect = slowSqlAnchor.getBoundingClientRect();
+    if (rect.top !== slowSqlRect.top || rect.left !== slowSqlRect.left) hideSlowSql();
+  }, true);
+  window.addEventListener('resize', hideSlowSql);
+  window.addEventListener('hashchange', hideSlowSql);
+
   function renderMonitorSlowTable() {
+    hideSlowSql();
     var tbody = document.getElementById('monitor-slow-table-body');
     const data = filteredMonitorSlowRows();
     const source = document.getElementById('mon-slow-filter-source').value;
@@ -29230,7 +29315,7 @@ async function deleteBackupHistory(recordId) {
       var avg = parseFloat(item.avg_time_s) || 0;
       var totalT = parseFloat(item.total_time_s) || 0;
       var cnt = Number(item.exec_count || 0);
-      var sql = item.sql_text || item.query_text || '-';
+      const sql = item.sql_text || item.query_text || '';
 
       // 执行耗时颜色
       var timeCls = 'mon-time-low';
@@ -29247,7 +29332,8 @@ async function deleteBackupHistory(recordId) {
       var totalFmt = totalT >= 60 ? (totalT / 60).toFixed(1) + 'm' : totalT.toFixed(1) + 's';
 
       var sampleLabel = (item.sample_kind === 'running' || normalizeMonitorDbType(item.db_type) === 'gbase8a') ? '<span class="mon-count-sub">执行中采样</span> ' : '';
-      var title = sql.length > 80 ? ' title="' + escHtml(sql) + '"' : '';
+      const summary = sql ? '<button type="button" class="mon-sql-copy" data-row="' + i +
+        '"><span>' + escHtml(sql) + '</span><small>复制</small></button>' : '-';
       html += '<tr>'
         + '<td>' + (i + 1) + '</td>'
         + '<td style="white-space:nowrap">' + dbTypeTag(item.source, item.db_type) + ' <span style="font-size:12px">' + escHtml(item.source) + '</span></td>'
@@ -29256,11 +29342,18 @@ async function deleteBackupHistory(recordId) {
         + '<td style="text-align:right;font-family:monospace">' + totalFmt + '</td>'
         + '<td style="font-size:12px">' + escHtml(item.schema_name || '-') + '</td>'
         + '<td style="font-size:12px">' + escHtml(item.user || item.username || '-') + '</td>'
-        + '<td class="mon-sql-text"' + title + '>' + sampleLabel + escHtml(sql) + '</td>'
+        + '<td class="mon-sql-text">' + sampleLabel + summary + '</td>'
         + '<td style="text-align:center">' + sevDot + '</td>'
         + '</tr>';
     });
     tbody.innerHTML = html;
+    tbody.querySelectorAll('.mon-sql-copy').forEach(button => {
+      const row = data[button.dataset.row];
+      const sql = row.sql_text || row.query_text;
+      button.onmouseenter = button.onfocus = () => showSlowSql(button, sql);
+      button.onmouseleave = button.onblur = deferHideSlowSql;
+      button.onclick = () => copySlowSql(button, sql);
+    });
   }
 
   function refreshMonitorSlow() { return refreshMonitor('slow', loadMonitorSlow); }

@@ -20,11 +20,14 @@
 # ═══════════════════════════════════════════════════════════════
 MYSQL_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTRING(d.digest_text, 1, 200) AS sql_text,
-    ROUND(d.avg_timer_wait / 1000000000, 3) AS avg_time_s,
-    ROUND(d.max_timer_wait / 1000000000, 3) AS max_time_s,
+    SUBSTRING(d.digest_text, 1, 4000) AS sql_text,
+    -- performance_schema 的 *_TIMER_WAIT 以皮秒计（10^-12 秒），
+    -- 换算成秒必须除以 10^12；旧口径 10^9 得到的是毫秒却当成秒，
+    -- 放大 1000 倍（MySQL 8.x 官方 profiling 文档同样用 1000000000000）。
+    ROUND(d.avg_timer_wait / 1000000000000.0, 3) AS avg_time_s,
+    ROUND(d.max_timer_wait / 1000000000000.0, 3) AS max_time_s,
     d.count_star AS exec_count,
-    ROUND(d.sum_timer_wait / 1000000000, 3) AS total_time_s,
+    ROUND(d.sum_timer_wait / 1000000000000.0, 3) AS total_time_s,
     d.schema_name,
     d.digest
 FROM performance_schema.events_statements_summary_by_digest d
@@ -62,7 +65,7 @@ LIMIT 50
 # MySQL fallback: 使用 processlist 替代 performance_schema（无需 SUPER 权限）
 MYSQL_SLOW_QUERY_FALLBACK_SQL = """
 SELECT
-    SUBSTRING(info, 1, 200) AS sql_text,
+    SUBSTRING(info, 1, 4000) AS sql_text,
     ROUND(time, 3) AS avg_time_s,
     ROUND(time, 3) AS max_time_s,
     1 AS exec_count,
@@ -84,7 +87,7 @@ LIMIT 30
 # ═══════════════════════════════════════════════════════════════
 PG_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTRING(q.query, 1, 200) AS sql_text,
+    SUBSTRING(q.query, 1, 4000) AS sql_text,
     ROUND(q.mean_exec_time / 1000, 3) AS avg_time_s,
     ROUND(q.max_exec_time / 1000, 3) AS max_time_s,
     q.calls AS exec_count,
@@ -102,7 +105,7 @@ LIMIT 30
 # pg_stat_activity；这样 PG 9.6–12 仍能拿到扩展的累计/平均耗时。
 PG_SLOW_QUERY_LEGACY_SQL = """
 SELECT
-    SUBSTRING(q.query, 1, 200) AS sql_text,
+    SUBSTRING(q.query, 1, 4000) AS sql_text,
     ROUND(q.mean_time / 1000, 3) AS avg_time_s,
     ROUND(q.max_time / 1000, 3) AS max_time_s,
     q.calls AS exec_count,
@@ -118,7 +121,7 @@ LIMIT 30
 # 如果 pg_stat_statements 未安装，使用 pg_stat_activity 作为 fallback
 PG_SLOW_QUERY_FALLBACK_SQL = """
 SELECT
-    SUBSTRING(COALESCE(query, ''), 1, 200) AS sql_text,
+    SUBSTRING(COALESCE(query, ''), 1, 4000) AS sql_text,
     COALESCE(ROUND(EXTRACT(EPOCH FROM (NOW() - xact_start))::numeric, 3), 0) AS avg_time_s,
     COALESCE(ROUND(EXTRACT(EPOCH FROM (NOW() - xact_start))::numeric, 3), 0) AS max_time_s,
     1 AS exec_count,
@@ -164,7 +167,7 @@ LIMIT 50
 #   child_number = 0 只取父游程，避免同一 SQL 重复出现。
 YASHAN_SLOW_QUERY_SQL = """
 SELECT * FROM (
-  SELECT SUBSTR(sql_text, 1, 200) AS sql_text,
+  SELECT SUBSTR(sql_text, 1, 4000) AS sql_text,
          ROUND(elapsed_time / 1000000 / NULLIF(executions, 0), 3) AS avg_time_s,
          NULL AS max_time_s, executions AS exec_count,
          ROUND(elapsed_time / 1000000, 3) AS total_time_s,
@@ -189,7 +192,7 @@ SELECT * FROM (
 ORACLE_SLOW_QUERY_SQL = """
 SELECT * FROM (
   SELECT
-    SUBSTR(s.sql_text, 1, 200) AS sql_text,
+    SUBSTR(s.sql_text, 1, 4000) AS sql_text,
     ROUND(s.elapsed_time / 1000000 / NULLIF(s.executions, 0), 3) AS avg_time_s,
     ROUND(s.max_elapsed_time / 1000000, 3) AS max_time_s,
     s.executions AS exec_count,
@@ -210,7 +213,7 @@ SELECT * FROM (
 ORACLE_SLOW_QUERY_FALLBACK_SQL = """
 SELECT * FROM (
   SELECT
-    SUBSTR(s.sql_text, 1, 200) AS sql_text,
+    SUBSTR(s.sql_text, 1, 4000) AS sql_text,
     ROUND(s.elapsed_time / 1000000 / NULLIF(s.executions, 0), 3) AS avg_time_s,
     CAST(NULL AS NUMBER) AS max_time_s,
     s.executions AS exec_count,
@@ -252,7 +255,7 @@ SELECT * FROM (
 # ═══════════════════════════════════════════════════════════════
 SQLSERVER_SLOW_QUERY_SQL = """
 SELECT TOP 30
-    SUBSTRING(st.text, 1, 200) AS sql_text,
+    SUBSTRING(st.text, 1, 4000) AS sql_text,
     ROUND(qs.total_elapsed_time * 1.0 / qs.execution_count / 1000000, 3) AS avg_time_s,
     ROUND(qs.max_elapsed_time * 1.0 / 1000000, 3) AS max_time_s,
     qs.execution_count AS exec_count,
@@ -302,7 +305,7 @@ ORDER BY CASE WHEN r.blocking_session_id <> 0 THEN 0
 # ═══════════════════════════════════════════════════════════════
 DM_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTR(MAX(TOP_SQL_TEXT), 1, 200) AS sql_text,
+    SUBSTR(MAX(TOP_SQL_TEXT), 1, 4000) AS sql_text,
     ROUND(AVG(TIME_USED * 1.0) / 1000000.0, 3) AS avg_time_s,
     ROUND(MAX(TIME_USED) / 1000000.0, 3) AS max_time_s,
     COUNT(*) AS exec_count,
@@ -318,7 +321,7 @@ LIMIT 30
 
 # SQL 历史记录需由管理员开启。没有历史记录时，使用当前执行会话补充采样。
 DM_SLOW_QUERY_FALLBACK_SQL = """
-SELECT SUBSTR(SQL_TEXT, 1, 200) AS sql_text,
+SELECT SUBSTR(SQL_TEXT, 1, 4000) AS sql_text,
        DATEDIFF(SECOND, LAST_RECV_TIME, CURRENT_TIMESTAMP) * 1.0 AS avg_time_s,
        CAST(NULL AS NUMBER) AS max_time_s,
        1 AS exec_count,
@@ -366,7 +369,7 @@ LIMIT 50
 # ═══════════════════════════════════════════════════════════════
 TIDB_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTRING(DIGEST_TEXT, 1, 200) AS sql_text,
+    SUBSTRING(DIGEST_TEXT, 1, 4000) AS sql_text,
     ROUND(avg_latency / 1000000000, 3) AS avg_time_s,
     ROUND(max_latency / 1000000000, 3) AS max_time_s,
     EXEC_COUNT AS exec_count,
@@ -382,7 +385,7 @@ LIMIT 30
 # TiDB fallback: 使用 PROCESSLIST（老版本可能没有 CLUSTER_STATEMENTS_SUMMARY）
 TIDB_SLOW_QUERY_FALLBACK_SQL = """
 SELECT
-    SUBSTRING(info, 1, 200) AS sql_text,
+    SUBSTRING(info, 1, 4000) AS sql_text,
     ROUND(time, 3) AS avg_time_s,
     ROUND(time, 3) AS max_time_s,
     1 AS exec_count,
@@ -464,7 +467,7 @@ ORDER BY s.sid
 # 列名与 MySQL 慢查询模板保持一致，前端无需为 8a 单独适配。
 GBASE8A_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTRING(INFO, 1, 200) AS sql_text,
+    SUBSTRING(INFO, 1, 4000) AS sql_text,
     ROUND(TIME, 3) AS avg_time_s,
     ROUND(TIME, 3) AS max_time_s,
     1 AS exec_count,
@@ -486,7 +489,7 @@ LIMIT 30
 # 宁可多一条监控自身会话，也不让整块慢查询采集中断。
 GBASE8A_SLOW_QUERY_FALLBACK_SQL = """
 SELECT
-    SUBSTRING(INFO, 1, 200) AS sql_text,
+    SUBSTRING(INFO, 1, 4000) AS sql_text,
     ROUND(TIME, 3) AS avg_time_s,
     ROUND(TIME, 3) AS max_time_s,
     1 AS exec_count,
@@ -515,7 +518,7 @@ GBASE8A_CONNECTION_SQL = MYSQL_CONNECTION_SQL
 # 列名经真实 DB2 LUW 实测：作者列是 SESSION_AUTH_ID（无 AUTHID 列，-206）。
 DB2_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTR(STMT_TEXT, 1, 200) AS sql_text,
+    SUBSTR(STMT_TEXT, 1, 4000) AS sql_text,
     ELAPSED_TIME_SEC AS avg_time_s,
     ELAPSED_TIME_SEC AS max_time_s,
     1 AS exec_count,
@@ -549,7 +552,7 @@ FETCH FIRST 50 ROWS ONLY
 # 慢查询：主路径 system.query_log（需日志开启），回退 system.processes（实时）。
 CLICKHOUSE_SLOW_QUERY_SQL = """
 SELECT
-    SUBSTRING(query, 1, 200) AS sql_text,
+    SUBSTRING(query, 1, 4000) AS sql_text,
     ROUND(query_duration_ms / 1000, 3) AS avg_time_s,
     ROUND(query_duration_ms / 1000, 3) AS max_time_s,
     1 AS exec_count,
@@ -565,7 +568,7 @@ LIMIT 30
 
 CLICKHOUSE_SLOW_QUERY_FALLBACK_SQL = """
 SELECT
-    SUBSTRING(query, 1, 200) AS sql_text,
+    SUBSTRING(query, 1, 4000) AS sql_text,
     ROUND(elapsed, 3) AS avg_time_s,
     ROUND(elapsed, 3) AS max_time_s,
     1 AS exec_count,

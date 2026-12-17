@@ -177,3 +177,24 @@ def test_session_risk_accepts_scalar_and_legacy_rows(sessions, limit, alerts):
     engine.context = dict(sessions=sessions, session_limit=limit, auto_analyze=[])
     engine._basic_risk_check()
     assert len(engine.context['auto_analyze']) == alerts
+
+
+def test_mysql_digest_duration_in_seconds_and_long_sample():
+    import sqlite3
+    from contextlib import closing
+    from modules.monitor.queries import MYSQL_SLOW_QUERY_SQL
+
+    # Execute the actual projection against synthetic Performance Schema counters.
+    with closing(sqlite3.connect(':memory:')) as db:
+        db.execute("ATTACH ':memory:' AS performance_schema")
+        db.execute("""CREATE TABLE performance_schema.events_statements_summary_by_digest
+                      (digest_text, avg_timer_wait, max_timer_wait, count_star,
+                       sum_timer_wait, schema_name, digest)""")
+        for size in (350, 4200):
+            sample = 'SELECT ' + '测' * size
+            db.execute("DELETE FROM performance_schema.events_statements_summary_by_digest")
+            db.execute("""INSERT INTO performance_schema.events_statements_summary_by_digest
+                          VALUES (?, 1250000000000, 2000000000000, 2, 2500000000000, 'qa', 'id')""",
+                       (sample,))
+            row = db.execute(MYSQL_SLOW_QUERY_SQL).fetchone()
+            assert row[:5] == (sample[:4000], 1.25, 2.0, 2, 2.5)
