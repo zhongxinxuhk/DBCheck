@@ -42,10 +42,13 @@ def office(blob, member):
 def verify(page, password):
     api = page.request
     login = api.post(BASE + '/api/um/auth/login', data=dict(username='admin', password='admin123'))
-    assert login.ok, login.status
+    assert login.ok and login.json()['code'] == 0, login.status
     page.goto(BASE + '/')
     page.wait_for_function("typeof showAddDatasourceModal === 'function'")
-    page.wait_for_timeout(2000)
+    types = api.get(BASE + '/api/db_types')
+    assert types.ok, types.status
+    print('Registered types', [x['value'] for x in types.json()])
+    page.wait_for_function("window.dbTypes?.some(t => t.value === 'pg')", timeout=90000)
     headers = {'X-CSRF-Token': page.locator('meta[name="csrf-token"]').get_attribute('content')}
 
     def post(path, **data):
@@ -148,7 +151,7 @@ def run(root, archive):
         print('External traffic blocked for bundled executables')
         with (root / 'server.log').open('wb') as log, sync_playwright() as driver:
             browser = driver.chromium.launch(channel='chrome')
-            page = browser.new_page()
+            page = browser.new_page(locale='zh-CN')
             server = subprocess.Popen(cmd, cwd=bundle, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 def ready():
