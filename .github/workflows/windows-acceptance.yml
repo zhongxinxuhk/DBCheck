@@ -1,0 +1,44 @@
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+name: Windows offline database acceptance
+on:
+  push:
+    branches: ['codex/windows-acceptance-*']
+    paths: ['.github/workflows/windows-acceptance.yml', 'scripts/verify_windows_live.py']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write # GitHub requires push access to read draft assets.
+jobs:
+  offline:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Restore matching private candidate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $run = (gh run list --workflow portable-release.yml --branch "$env:GITHUB_REF_NAME" --limit 1 --json databaseId,headSha,conclusion | ConvertFrom-Json)[0]
+          if (!$run -or $run.conclusion -ne 'success') { throw 'Pass portable-release first' }
+          git merge-base --is-ancestor $run.headSha HEAD
+          if ($LASTEXITCODE) { throw 'Wrong source branch' }
+          git diff --exit-code --name-only $run.headSha HEAD -- . ':!scripts/verify_windows_live.py' ':!.github/workflows/windows-acceptance.yml'
+          if ($LASTEXITCODE) { throw 'Candidate is stale' }
+          $env:GITHUB_RUN_ID = [string]$run.databaseId
+          $env:GITHUB_SHA = $run.headSha
+          $env:GITHUB_TOKEN = $env:GH_TOKEN
+          python build/release_pipeline.py stage-download --name release-candidate --output release-assets
+      - name: Install browser test harness
+        run: python -m pip install playwright
+      - name: Test extracted application with external traffic blocked
+        run: python scripts/verify_windows_live.py release-assets/DBPulse-Windows-x86_64.zip
