@@ -128,9 +128,120 @@ def verify(page, password):
     print('Monitoring connection count and query rate verified')
 
 
+    verify_features(page)
+
+
+def verify_features(page):
+    sql = "SELECT '中文 <b> & '," + "123," * 110 + "\n42 FROM example"
+    page.route('**/api/monitor/slow-queries*', lambda route: route.fulfill(json={
+        'ok': True, 'items': [dict(source='QA', db_type='mysql', instance_id='x',
+                                   sql_text=sql, avg_time_s=5, sample_kind='running')],
+        'sources': [dict(source='QA', instance_id='x', db_type='mysql')], 'status': {}}))
+    page.evaluate("showPage('monitor-slow')")
+    button = page.locator('.mon-sql-copy').first
+    button.hover()
+    preview = page.locator('#slow-sql-preview pre')
+    assert preview.text_content() == sql
+    button.click()
+    page.wait_for_function("async sql => (await navigator.clipboard.readText()).replaceAll(String.fromCharCode(13), '') === sql", arg=sql)
+    page.keyboard.press('Escape')
+    preview.wait_for(state='hidden')
+    page.select_option('#mon-slow-window', '15')
+    print('SQL preview and clipboard verified with multiline fixture')
+
+    page.evaluate("showPage('notifier')")
+    page.get_by_role('button', name='告警策略', exact=True).click()
+    page.locator('.policy-group-cb[value="default"]').check()
+    page.locator('.policy-preset-btn[data-preset="down_only"]').click()
+    page.locator('#alert-policy-card .btn-row button').first.click()
+    page.wait_for_function("document.querySelector('#policy-msg').textContent.includes('已保存')")
+    page.evaluate("showPage('report-center')")
+    page.wait_for_selector('#rc-deliverables input', state='attached')
+    doc = page.locator('#report-center input[value=docx]')
+    page.select_option('#rc-combination', 'month')
+    doc.check()
+    page.click('#rc-save-style')
+    doc.uncheck()
+    page.select_option('#rc-combination', 'quarter')
+    page.click('#rc-use-style')
+    assert not doc.is_checked()
+    page.select_option('#rc-combination', 'month')
+    page.click('#rc-use-style')
+    assert doc.is_checked()
+    page.click('#rc-remove-style')
+    print('Alert policy and report preferences verified')
+
+    page.goto(BASE + '/monitor-screen')
+    page.click('#vm-vr')
+    ready = "VR.isReady() && document.querySelectorAll('.vr-label').length > 0"
+    page.wait_for_function(ready)
+    for selector in ['#vr-decor-btn', '#vr-hud button:nth-child(2)', '#vm-topo', '#vm-matrix', '#vm-vr']:
+        page.click(selector)
+    page.wait_for_function(ready)
+    page.click('#screen-options summary')
+    page.locator('#screen-options input').first.uncheck()
+    page.reload()
+    page.wait_for_function(ready)
+    assert page.locator('#k-online').is_hidden()
+    print('3D scene, mode changes and preferences verified')
+
+
+def verify_running_sql(context, psql, password):
+    sql = 'SELECT pg_sleep(60) /* DBPulseQA ' + 'x' * 350 + ' */'
+    page = context.new_page()
+    with subprocess.Popen([psql, '-h', '127.0.0.1', '-p', '55439', '-U', 'dbpulse',
+                           '-d', 'postgres', '-w', '-c', sql],
+                          env=dict(os.environ, PGPASSWORD=password, PGCONNECT_TIMEOUT='5')) as query:
+        try:
+            def collected():
+                assert query.poll() is None, query.returncode
+                data = page.request.get(BASE + '/api/monitor/slow-queries').json()
+                return any(item['sql_text'] == sql for item in data['items'])
+
+            wait_for(collected, 45)
+            page.goto(BASE + '/#monitor-slow')
+            button = page.locator('.mon-sql-copy').filter(has_text='DBPulseQA').first
+            button.hover()
+            assert page.locator('#slow-sql-preview pre').text_content() == sql
+            button.click()
+            page.wait_for_function('async sql => await navigator.clipboard.readText() === sql', arg=sql)
+            print('Live PostgreSQL slow query copied in full')
+        finally:
+            if query.poll() is None:
+                query.terminate()
+            page.close()
+
+
+def verify_update_prompt(launcher):
+    """Exercise the shipped no-update callback without network or installation."""
+    import marshal
+    import types
+    from unittest.mock import Mock
+    from PyInstaller.archive.readers import CArchiveReader
+
+    def nested(code):
+        yield code
+        for item in code.co_consts:
+            if isinstance(item, types.CodeType):
+                yield from nested(item)
+
+    archive = CArchiveReader(str(launcher))
+    code = marshal.loads(archive.extract('windows_launcher'))
+    callback, = (item for item in nested(code) if item.co_name == 'show_online_release')
+    dialog = Mock()
+    context = dict(root=object(), quitting=False, closing=Mock(), messagebox=dialog)
+    context['closing'].is_set.return_value = False
+    closure = tuple(types.CellType(context.get(key)) for key in callback.co_freevars)
+    show = types.FunctionType(callback, context, closure=closure)
+    show((object(), None))
+    dialog.showinfo.assert_called_once_with('在线更新', '已经是最新版', parent=context['root'])
+    print('Packaged no-update callback verified with simulated check result')
+
+
 def run(root, archive):
     bundle = unpack(archive, root / 'client')
     cmd = command(bundle, 'windows-x86_64', 'web')
+    verify_update_prompt(Path(cmd[0]).with_name('DBPulse.exe'))
     pg = max(Path(os.environ['ProgramFiles']).glob('PostgreSQL/*/bin/initdb.exe'),
              key=lambda p: int(p.parents[1].name)).parent
     password = secrets.token_hex(20)
@@ -163,8 +274,9 @@ def run(root, archive):
         '''], cwd=bundle, check=True, timeout=120)
         print('External traffic blocked for bundled executables')
         with (root / 'server.log').open('wb') as log, sync_playwright() as driver:
-            browser = driver.chromium.launch(channel='chrome')
-            page = browser.new_page(locale='zh-CN')
+            browser = driver.chromium.launch(channel='chrome', args=['--enable-unsafe-swiftshader'])
+            context = browser.new_context(locale='zh-CN', permissions=['clipboard-read', 'clipboard-write'])
+            page = context.new_page()
             server = subprocess.Popen(cmd, cwd=bundle, env=env, stdout=log, stderr=subprocess.STDOUT)
             try:
                 def ready():
@@ -177,6 +289,7 @@ def run(root, archive):
                 wait_for(ready)
                 print('Frozen web server ready')
                 verify(page, password)
+                verify_running_sql(context, pg / 'psql.exe', password)
             finally:
                 browser.close()
                 if server.poll() is None:
