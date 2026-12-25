@@ -379,7 +379,13 @@ class InspectionCursor:
                 pass
         clean = strip_sql_comments(sql).strip().rstrip(";")
         if re.match(r"^(SELECT|WITH)\b", clean, re.I):
-            if self.connection.family in {"oracle", "dm", "yashandb"}:
+            if (self.connection.family == "oracle" and not self.connection.metadata_only
+                    and isinstance(getattr(self.connection.raw, "jconn", None), _BoundedJDBC)
+                    and not re.search(r"\b(?:FETCH|OFFSET|FOR\s+UPDATE)\b", clean, re.I)
+                    and self.connection.raw.jconn.getMetaData().getDatabaseMajorVersion() >= 19):
+                # Avoid ORA-00918 for duplicate projection names in an inline view.
+                clean += f" FETCH FIRST {self.connection.row_limit + 1} ROWS ONLY"
+            elif self.connection.family in {"oracle", "dm", "yashandb"}:
                 clean = (
                     "SELECT * FROM ("
                     + clean

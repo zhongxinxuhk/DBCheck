@@ -198,3 +198,29 @@ def test_mysql_digest_duration_in_seconds_and_long_sample():
                        (sample,))
             row = db.execute(MYSQL_SLOW_QUERY_SQL).fetchone()
             assert row[:5] == (sample[:4000], 1.25, 2.0, 2, 2.5)
+
+
+def test_oracle_editor_isolated_read_only_rows_and_cleanup(monkeypatch):
+    from modules.monitor import jdbc_collect_cli as worker
+    from modules.inspection.sql_safety import _BoundedJDBC
+
+    conn = Mock()
+    raw = Mock()
+    raw.getMetaData.return_value.getDatabaseMajorVersion.return_value = 23
+    conn.jconn = _BoundedJDBC(raw, 1000, 15)
+    cur = conn.cursor.return_value
+    cur.description = [('NAME',), ('NAME',)]
+    cur.fetchmany.side_effect = [[('中文', 1)], [], []]
+    cur.fetchone.side_effect = [('中文', 1), None]
+    monkeypatch.setattr(worker, 'open_monitor_jdbc', lambda *args: (conn, {}))
+    payload = dict(db_type='oracle_jdbc', editor=True, queries=["SELECT '中文' AS name, 1 AS name FROM dual"])
+    output = worker._query_batch(payload, {})
+    assert cur.execute.call_args.args[0].endswith('FETCH FIRST 1001 ROWS ONLY')
+    assert output['q0'] == {'columns': ['NAME', 'NAME'], 'rows': [['中文', 1]]}
+    conn.close.assert_called_once()
+    cur.close.assert_called()
+    conn.reset_mock()
+    payload['queries'] = ['DELETE FROM demo']
+    assert worker._query_batch(payload, {})['q0']['error']
+    cur.execute.assert_not_called()
+    conn.close.assert_called_once()

@@ -134,3 +134,21 @@ def test_stale_snapshot_does_not_supply_sql_rows_for_updated_source():
     assert catalog[0]['collected'] is False
     assert catalog[0]['slow_count'] == 0
     assert flatten_slow_queries(snapshots, catalog) == []
+
+
+def test_window_uses_only_matching_counters(monkeypatch):
+    from modules.monitor import engine
+    monitor = engine.MonitorEngine()
+    monkeypatch.setattr(engine.time, 'time', lambda: 600)
+    def snap(count, duration, ts, revision=1):
+        return {'a': dict(cumulative=True, ts=ts, db_type='mysql', config_updated_at=revision,
+                          data=[dict(digest='id', exec_count=count, total_time_s=duration)])}
+    monitor._remember_slow_counters(350, snap(2, 6, 350))
+    monitor._slow_queries = snap(5, 66, 590)
+    data, _, baseline = monitor.slow_window(300)
+    assert baseline == 350
+    row = data['a']['data'][0]
+    assert (row['exec_count'], row['total_time_s'], row['avg_time_s']) == (3, 60, 20)
+    for updated in [snap(1, 2, 590), snap(5, 66, 590, 2)]:
+        monitor._slow_queries = updated
+        assert not monitor.slow_window(300)[0]['a']['data']
