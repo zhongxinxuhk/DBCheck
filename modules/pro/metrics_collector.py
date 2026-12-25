@@ -39,6 +39,7 @@ import threading
 from modules.core.parallel import RoundExecutor
 from modules.inspection.sql_safety import inspection_endpoint
 from datetime import datetime
+from contextlib import closing
 
 from modules.db_types.connection_profile import (
     POSTGRESQL_DEFAULT_DATABASE,
@@ -1051,27 +1052,40 @@ class MetricsCollector:
 
     def _collect_postgres(self, conn) -> dict:
         m = {}
-        cur = conn.cursor()
-        cur.execute(
-            "SELECT numbackends, xact_commit, xact_rollback, blks_read, blks_hit, "
-            "deadlocks, conflicts FROM pg_stat_database WHERE datname = current_database()"
-        )
-        row = cur.fetchone()
-        if row:
-            keys = ('numbackends', 'xact_commit', 'xact_rollback', 'blks_read',
-                    'blks_hit', 'deadlocks', 'conflicts')
-            for k, v in zip(keys, row):
-                m[k] = _to_num(v)
-        # 复制延迟
-        try:
+        with closing(conn.cursor()) as cur:
             cur.execute(
-                "SELECT EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::float"
+                "SELECT numbackends, xact_commit, xact_rollback, blks_read, blks_hit, "
+                "deadlocks, conflicts FROM pg_stat_database WHERE datname = current_database()"
             )
-            r = cur.fetchone()
-            if r and r[0] is not None:
-                m['replay_lag_sec'] = float(r[0])
-        except Exception:
-            pass
+            row = cur.fetchone()
+            if row:
+                keys = ('numbackends', 'xact_commit', 'xact_rollback', 'blks_read',
+                        'blks_hit', 'deadlocks', 'conflicts')
+                for k, v in zip(keys, row):
+                    m[k] = _to_num(v)
+            # 复制延迟
+            try:
+                cur.execute(
+                    "SELECT CASE WHEN pg_is_in_recovery() THEN "
+                    "EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::float END"
+                )
+                r = cur.fetchone()
+                if r and r[0] is not None:
+                    m['replay_lag_sec'] = max(0.0, float(r[0]))
+                    # Idle primaries can go minutes without committing. Only declare a
+                    # replica caught up when the receiver is streaming and WAL matches.
+                    # Keep the timestamp estimate for missing views or limited roles.
+                    version = getattr(conn, 'server_version', 0)
+                    if isinstance(version, int) and 90600 <= version < 100000:
+                        position = "pg_last_xlog_receive_location() = pg_last_xlog_replay_location()"
+                    else:
+                        position = "pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn()"
+                    cur.execute("SELECT status = 'streaming', " + position + " FROM pg_stat_wal_receiver")
+                    receiver = cur.fetchone()
+                    if receiver and receiver[0] and receiver[1]:
+                        m['replay_lag_sec'] = 0.0
+            except Exception:
+                pass
         return m
 
     def _collect_uxdb(self, conn) -> dict:

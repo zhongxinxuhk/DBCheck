@@ -25,6 +25,7 @@ _DENIED = set(
 # Database session identity and fixed metadata used by the monitor templates.
 _MONITOR_CALLS = {
     'PG_BACKEND_PID': r'\(\s*\)',
+    'PG_LAST_WAL_REPLAY_LSN': r'\(\s*\)',
     'PG_LAST_XACT_REPLAY_TIMESTAMP': r'\(\s*\)',
     'PG_LS_ARCHIVE_STATUSDIR': r'\(\s*\)',
     'CONNECTION_ID': r'\(\s*\)',

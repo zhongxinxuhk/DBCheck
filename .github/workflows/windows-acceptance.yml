@@ -11,7 +11,7 @@ permissions:
   contents: write # GitHub requires push access to read draft assets.
 jobs:
   offline:
-    runs-on: windows-latest
+    runs-on: windows-2025
     timeout-minutes: 20
     env:
       PYTHONUTF8: '1'
@@ -41,4 +41,48 @@ jobs:
       - name: Install browser test harness
         run: python -m pip install playwright pyinstaller==6.22.3
       - name: Test extracted application with external traffic blocked
-        run: python scripts/verify_windows_live.py release-assets/DBPulse-Windows-x86_64.zip
+        shell: pwsh
+        run: |
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Disposable hosted Windows only' }
+          if (!(Get-Service sshd -ErrorAction SilentlyContinue)) {
+            Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0
+          }
+          $wasRunning = (Get-Service sshd).Status -eq 'Running'
+          $dir = "$env:ProgramData\ssh"
+          New-Item -Type Directory -Force $dir | Out-Null
+          $file = "$dir\sshd_config"
+          $backup = "$dir\sshd_config.before-qa"
+          try {
+            if ($wasRunning) { Stop-Service sshd -ErrorAction Stop }
+            if (Test-Path $file) { Move-Item $file $backup }
+            @(
+              'Port 52222'
+              'ListenAddress 127.0.0.1'
+              'AllowUsers dbpulseqa'
+              'PasswordAuthentication yes'
+              'AllowTcpForwarding no'
+            ) | Set-Content $file -Encoding ascii
+            $env:QA_PASSWORD = 'Qa!' + [guid]::NewGuid().ToString('N') + '9'
+            Write-Output "::add-mask::$env:QA_PASSWORD"
+            $user = New-LocalUser dbpulseqa -Password (ConvertTo-SecureString $env:QA_PASSWORD -AsPlainText -Force)
+            Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
+            $database = Get-Service -Name 'postgresql*' -ErrorAction Stop | Select-Object -First 1
+            Set-Service -Name $database.Name -StartupType Manual
+            if ($database.Status -ne 'Running') { Start-Service $database.Name }
+            # Grant only SERVICE_QUERY_CONFIG and SERVICE_QUERY_STATUS for this fixture.
+            $acl = (sc.exe sdshow $database.Name | Where-Object { $_ -match '^D:' }).Trim()
+            $descriptor = [System.Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, $acl)
+            $descriptor.DiscretionaryAcl.AddAccess('Allow', $user.SID, 5, 'None', 'None')
+            sc.exe sdset $database.Name ($descriptor.GetSddlForm('Access'))
+            if ($LASTEXITCODE) { throw 'Cannot grant service query permissions' }
+            Start-Service sshd
+            python scripts/verify_windows_live.py release-assets/DBPulse-Windows-x86_64.zip
+            if ($LASTEXITCODE) { throw 'Collector test failed' }
+          } finally {
+            Stop-Service sshd -ErrorAction Continue
+            if ($acl) { sc.exe sdset $database.Name $acl }
+            if ($user) { Remove-LocalUser -InputObject $user }
+            Remove-Item Env:QA_PASSWORD -ErrorAction SilentlyContinue
+            if (Test-Path $backup) { Move-Item $backup $file -Force }
+            if ($wasRunning) { Start-Service sshd }
+          }
