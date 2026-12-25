@@ -3383,3 +3383,24 @@ JA.update({
     "webui.screen_hm_risk": "異常",
     "webui.screen_hm_tip": "行をクリックして詳細を表示",
 })
+
+
+# 监控大屏「数字孪生」3D 园区视图（按需加载，默认不初始化 WebGL）
+JA.update({
+    "webui.screen_view_vr": "デジタルツイン",
+    "webui.screen_vr_title": "デジタルツイン · データベースパーク",
+    "webui.screen_vr_decor": "装飾",
+    "webui.screen_vr_decor_tip": "ツリーとクラウドをオンデマンドで読み込み、オフで解放",
+    "webui.screen_vr_reset": "視点をリセット",
+    "webui.screen_vr_hint": "ドラッグで回転 · ホイールでズーム · ホバーで確認 · クリックで詳細",
+    "webui.screen_vr_tip_click": "建物をクリックして詳細を見る",
+    "webui.screen_vr_flow": "データフロー",
+    "webui.screen_vr_cluster": "インスタンス建物",
+    "webui.screen_vr_name": "名前",
+    "webui.screen_vr_port": "ポート",
+    "webui.screen_vr_sec_source": "データソース",
+    "webui.screen_vr_sec_live": "リアルタイム指標",
+    "webui.screen_vr_park_unit": " 件",
+    "webui.screen_vr_core_sub": "データコア · 全体集約",
+    "webui.screen_vr_park_empty": "インスタンスなし",
+})

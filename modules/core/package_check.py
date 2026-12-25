@@ -61,6 +61,9 @@ elif sys.platform.startswith("linux"):
     # Linux 的 dmssl 是纯 .so 目录，不可 import；只校验扩展模块本身。
     REQUIRED_MODULES += ("dmPython",)
 REQUIRED_ASSETS = (
+    "web_templates/monitor_screen.html",
+    "assets/web/static/js/three.min.js",
+    "assets/web/static/js/three.LICENSE.txt",
     "web_templates/operations_inventory.html",
     "web_templates/service_management.html",
     "web_templates/clusters.html",

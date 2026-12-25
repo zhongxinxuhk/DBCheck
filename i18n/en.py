@@ -3882,3 +3882,24 @@ EN.update({
     "webui.screen_hm_risk": "Issues",
     "webui.screen_hm_tip": "Click a row for instance details",
 })
+
+
+# 监控大屏「数字孪生」3D 园区视图（按需加载，默认不初始化 WebGL）
+EN.update({
+    "webui.screen_view_vr": "Digital Twin",
+    "webui.screen_vr_title": "Digital Twin · Database Park",
+    "webui.screen_vr_decor": "Decor",
+    "webui.screen_vr_decor_tip": "Load trees and clouds on demand; released when off",
+    "webui.screen_vr_reset": "Reset View",
+    "webui.screen_vr_hint": "Drag to rotate · Scroll to zoom · Hover to inspect · Click to drill down",
+    "webui.screen_vr_tip_click": "Click a building for details",
+    "webui.screen_vr_flow": "Data Flow",
+    "webui.screen_vr_cluster": "Instance Buildings",
+    "webui.screen_vr_name": "Name",
+    "webui.screen_vr_port": "Port",
+    "webui.screen_vr_sec_source": "DATA SOURCE",
+    "webui.screen_vr_sec_live": "LIVE METRICS",
+    "webui.screen_vr_park_unit": " instances",
+    "webui.screen_vr_core_sub": "DATA CORE · CENTRAL HUB",
+    "webui.screen_vr_park_empty": "NO INSTANCE",
+})
