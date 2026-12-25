@@ -1485,6 +1485,8 @@ def _read_host_metrics(iid):
         out = {}
         for k in _HOST_KEYS:
             v = latest.get(k)
+            if k == 'host_swap_pct' and v is None:
+                v = latest.get('host_swap')
             if v is not None:
                 out[k] = v
         if not out:                       # 快照里没有任何宿主字段，仍按「无数据」处理
@@ -1535,7 +1537,8 @@ def _read_host_series(iid, limit=60):
             if not isinstance(m, dict):
                 continue
             pt = {'cpu': m.get('host_cpu'), 'mem': m.get('host_mem'),
-                  'swap': m.get('host_swap_pct'), 'load1': m.get('host_load1')}
+                  'swap': m.get('host_swap_pct') if m.get('host_swap_pct') is not None else m.get('host_swap'),
+                  'load1': m.get('host_load1')}
             # 该点宿主采集整体失败（四项皆空）时跳过——否则会在折线上留下
             # 一串取值为 null 的断点，看上去像"指标掉零"。
             if all(pt[k] is None for k in ('cpu', 'mem', 'swap', 'load1')):

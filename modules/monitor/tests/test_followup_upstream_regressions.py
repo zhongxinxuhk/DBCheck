@@ -143,3 +143,78 @@ def test_windows_ssh_output():
         'host_collector_source': 'powershell'}
     assert '找不到路径' in collect(b'', '找不到路径'.encode('gbk'))['host_error']
     assert collect(b'bad data')['host_collector_source'] == 'unavailable'
+
+
+@pytest.mark.parametrize('swap', [0, 19.5])
+def test_screen_reads_linux_swap_from_old_samples(monkeypatch, swap):
+    collector = Mock()
+    sample = dict(host_collector_source='shell', host_swap=swap, host_cpu=2)
+    collector.store.get_latest.return_value = sample
+    collector.store.get_recent.return_value = [dict(ts=100, metrics=sample)]
+    monkeypatch.setattr('modules.pro.metrics_collector.get_collector', lambda: collector)
+    assert screen_metrics._read_host_metrics('linux')['host_swap_pct'] == swap
+    assert screen_metrics._read_host_series('linux')[0]['swap'] == swap
+
+
+def test_ssh_test_and_monitor_use_same_encrypted_key(monkeypatch, tmp_path):
+    from modules.server import inspect
+    key = tmp_path / 'fixture'
+    key.touch()
+    peer = Mock()
+    monkeypatch.setattr('paramiko.SSHClient', lambda: peer)
+    assert inspect.test_ssh_connection('fixture', 2222, 'monitor', '', str(key), 'fixture')[0]
+    collector = MetricsCollector(db_path=':memory:')
+    monkeypatch.setattr(collector, '_run_host_script', Mock(return_value={
+        'host_collector_source': 'shell', 'host_swap': 0, 'host_cpu': 3, 'host_mem': 8}))
+    sample = collector._collect_host_via_ssh(dict(host='fixture', port=2222, user='monitor',
+        key_file=str(key), key_password='fixture', password=''))
+    assert sample['host_swap_pct'] == 0
+    assert peer.connect.call_count == peer.close.call_count == 2
+    for call in peer.connect.call_args_list:
+        assert call.kwargs['key_filename'] == str(key)
+        assert call.kwargs['passphrase'] == 'fixture'
+        assert call.kwargs['port'] == 2222
+        assert not call.kwargs['allow_agent']
+
+
+def test_unknown_ssh_banner_survives_closed_posix_channel(monkeypatch, tmp_path):
+    collector = MetricsCollector(db_path=str(tmp_path / 'samples.db'))
+    peer = Mock()
+    peer.get_transport.return_value.remote_version = 'SSH-2.0-custom'
+    monkeypatch.setattr('paramiko.SSHClient', lambda: peer)
+    monkeypatch.setattr('modules.pro.metrics_collector.get_collector', lambda: collector)
+    channel = Mock()
+    channel.recv_ready.side_effect = [True, False]
+    channel.recv.return_value = (
+        b'banner\r\nDBPULSE_JSON:{"host_collector_source":"powershell",'
+        b'"host_cpu":12,"host_mem":45,"host_swap_pct":0,"host_services_running":2}\r\n')
+    channel.recv_stderr_ready.return_value = False
+    channel.recv_exit_status.return_value = 0
+    closed = Mock()
+    closed.write.side_effect = OSError('Socket is closed')
+    first = Mock()
+    peer.exec_command.side_effect = [(closed, first, Mock()), (Mock(), Mock(channel=channel), Mock())]
+    sample = {'ts': '2026-12-25T10:00:00'}
+    collector._attach_host(sample, 'win', dict(ssh_enabled=True, ssh_host='fixture.invalid',
+                                              ssh_user='monitor', ssh_password='fixture'))
+    collector.store.save_snapshot('win', sample['ts'], sample)
+    host = screen_metrics._read_host_metrics('win')
+    assert host['host_collector_source'] == 'powershell'
+    assert host['host_services_running'] == 2
+    assert screen_metrics._read_host_series('win')[0]['mem'] == 45
+    assert ' -EncodedCommand ' in peer.exec_command.call_args.args[0]
+    first.channel.close.assert_called_once()
+    channel.close.assert_called_once()
+    peer.close.assert_called_once()
+
+
+def test_ssh_failure_never_substitutes_local_metrics(monkeypatch):
+    collector = MetricsCollector(db_path=':memory:')
+    peer = Mock()
+    peer.connect.side_effect = OSError('connection refused')
+    monkeypatch.setattr('paramiko.SSHClient', lambda: peer)
+    monkeypatch.setattr(collector, '_collect_host_local', Mock(return_value={'host_cpu': 1}))
+    sample = collector._collect_host(dict(ssh_enabled=True, ssh_host='127.0.0.1', ssh_port=2222))
+    assert sample['host_collector_source'] == 'unavailable'
+    assert 'host_cpu' not in sample
+    peer.close.assert_called_once()

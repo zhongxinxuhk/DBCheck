@@ -83,6 +83,15 @@ def _ssh_connect_kwargs(ssh_info: dict) -> dict:
     return kwargs
 
 
+def host_connect_kwargs(host, port, user, password, key_file, key_password):
+    """Keep SSH tests and host sampling on identical explicit credentials."""
+    kwargs = _ssh_connect_kwargs(dict(ssh_host=host, ssh_port=port, ssh_user=user,
+                                      ssh_password=password, ssh_key_file=key_file,
+                                      ssh_key_password=key_password))
+    kwargs.update(banner_timeout=10, auth_timeout=15)
+    return kwargs
+
+
 def open_db_tunnel(db_info: dict, log=print):
     """按 db_info 中的 SSH 配置建立到数据库的本地端口转发。
 
