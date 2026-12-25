@@ -238,7 +238,87 @@ def verify_update_prompt(launcher):
     print('Packaged no-update callback verified with simulated check result')
 
 
+def verify_replication_and_ssh(page, pg, root, password, ssh_password):
+    """Compare persisted collector samples with WAL state on a disposable pair."""
+    env = dict(os.environ, PGPASSWORD=password, PGCONNECT_TIMEOUT='5')
+    primary, standby = '55439', '55440'
+    replica = root / 'standby'
+
+    def sql(port, statement):
+        return subprocess.check_output(
+            [pg / 'psql.exe', '-XAtw', '-h', '127.0.0.1', '-p', port, '-U', 'dbpulse',
+             '-d', 'postgres', '-v', 'ON_ERROR_STOP=1', '-c', statement],
+            env=env, text=True, timeout=20).strip()
+
+    subprocess.run([pg / 'pg_basebackup.exe', '-h', '127.0.0.1', '-p', primary,
+                    '-U', 'dbpulse', '-w', '-D', replica, '-X', 'stream', '-c', 'fast'],
+                   env=env, check=True, timeout=120)
+    (replica / 'standby.signal').touch()
+    # Ephemeral credentials stay in the runner's private database directory.
+    with (replica / 'postgresql.auto.conf').open('a', encoding='ascii') as cfg:
+        cfg.write(f"\nprimary_conninfo = 'host=127.0.0.1 port={primary} user=dbpulse password={password}'\n")
+    ctl = [pg / 'pg_ctl.exe', '-D', replica, '-w']
+    subprocess.run(ctl + ['-l', root / 'replica.log', '-o', f'-h 127.0.0.1 -p {standby}', 'start'],
+                   check=True, timeout=90)
+    try:
+        def streaming():
+            return sql(standby, "SELECT status FROM pg_stat_wal_receiver") == 'streaming'
+
+        wait_for(streaming, 45)
+        sql(primary, 'CREATE TABLE qa_replay(id integer)')
+        page.goto(BASE + '/')
+        csrf = page.locator('meta[name="csrf-token"]').get_attribute('content')
+        response = page.request.post(BASE + '/api/pro/datasources', headers={'X-CSRF-Token': csrf},
+            data=dict(name='QA-Standby', db_type='pg', host='127.0.0.1', port=int(standby),
+                      user='dbpulse', password=password, database='postgres', group='default',
+                      ssh_enabled=True, ssh_host='127.0.0.1', ssh_port=52222,
+                      ssh_user='dbpulseqa', ssh_password=ssh_password, ssh_tunnel=False))
+        assert response.ok and response.json()['ok']
+        iid = response.json()['instance_id']
+
+        def samples():
+            result = page.request.get(BASE + '/api/pro/metrics/' + iid, timeout=10000).json()
+            assert result['ok']
+            return [s['metrics'] for s in result['series']]
+
+        def lag_matches(caught_up):
+            rows = samples()
+            if not rows:
+                return False
+            lag = rows[-1].get('replay_lag_sec')
+            if lag is None or (lag == 0) != caught_up:
+                return False
+            assert lag >= 0 and streaming()
+            actual = sql(standby, 'SELECT pg_last_wal_receive_lsn() = pg_last_wal_replay_lsn()')
+            assert actual == ('t' if caught_up else 'f')
+            print('Replay verified', 'caught up' if caught_up else 'backlogged', lag)
+            return True
+
+        wait_for(lambda: lag_matches(True))
+        try:
+            sql(standby, 'SELECT pg_wal_replay_pause()')
+            wait_for(lambda: sql(standby, 'SELECT pg_is_wal_replay_paused()') == 't', 15)
+            sql(primary, 'INSERT INTO qa_replay VALUES (1)')
+            wait_for(lambda: lag_matches(False))
+        finally:
+            sql(standby, 'SELECT pg_wal_replay_resume()')
+        wait_for(lambda: lag_matches(True))
+        assert sql(standby, 'SELECT id FROM qa_replay') == '1'
+        summary = page.request.get(BASE + '/api/pro/metrics/summary').json()
+        master = next(x['metrics'] for x in summary['instances'] if x['name'] == 'QA-PG')
+        assert 'numbackends' in master and 'replay_lag_sec' not in master
+        rows = samples()
+        for row in rows[-2:]:
+            assert row.get('host_collector_source') == 'powershell', str(row.get('host_error'))[:150]
+            assert row['host_os'] == 'windows' and row['host_services_running'] > 0
+            assert row['host_mem_total'] > 0 and row['host_cpu_count'] > 0
+        print('Frozen Windows SSH metrics and PostgreSQL history verified')
+    finally:
+        subprocess.run(ctl + ['-m', 'fast', 'stop'], check=True, timeout=90)
+
+
 def run(root, archive):
+    ssh_password = os.environ.pop('QA_PASSWORD')
     bundle = unpack(archive, root / 'client')
     cmd = command(bundle, 'windows-x86_64', 'web')
     verify_update_prompt(Path(cmd[0]).with_name('DBPulse.exe'))
@@ -290,6 +370,7 @@ def run(root, archive):
                 print('Frozen web server ready')
                 verify(page, password)
                 verify_running_sql(context, pg / 'psql.exe', password)
+                verify_replication_and_ssh(page, pg, pg_root, password, ssh_password)
             finally:
                 browser.close()
                 if server.poll() is None:
