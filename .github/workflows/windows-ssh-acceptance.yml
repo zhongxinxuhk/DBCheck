@@ -62,6 +62,8 @@ jobs:
           for sample in range(2):
               data = collector._collect_host_via_ssh(ssh, max_retries=1)
               assert data.get('host_collector_source') == 'powershell', data.get('host_error', '')[:200]
+              print('Windows counters', {k: data.get(k) for k in (
+                  'host_os', 'host_services_count', 'host_services_running', 'host_cpu_count', 'host_wmi_available')})
               assert data['host_os'] == 'windows' and data['host_services_running'] > 0
               assert data['host_mem_total'] > 0 and data['host_cpu_count'] > 0
               print('Windows OpenSSH metrics verified', sample + 1)

@@ -193,13 +193,20 @@ if ($dtSec -le 0) { $dtSec = 1.0 }
 $allServices = @()
 try { $allServices = @(Get-WmiObj 'Win32_Service') } catch {}
 if (-not $allServices.Count) {
-    $allServices = @(Get-Service | ForEach-Object {
-        if (Test-ServicePattern $_.Name $patterns) {
-            $mode = [string]$_.StartType
+    # Network logons may query named services but cannot enumerate the SCM.
+    Add-Type -AssemblyName System.ServiceProcess
+    $registry = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services'
+    $allServices = @(foreach ($name in $registry.GetSubKeyNames()) {
+        if (-not (Test-ServicePattern $name $patterns)) { continue }
+        $service = New-Object System.ServiceProcess.ServiceController($name)
+        try {
+            $state = [string]$service.Status
+            if (-not $state) { continue }
+            $mode = [string]$service.StartType
             if ($mode -eq 'Automatic') { $mode = 'Auto' }
-            [pscustomobject]@{ Name=$_.Name; DisplayName=$_.DisplayName
-                State=[string]$_.Status; StartMode=$mode; ProcessId=0 }
-        }
+            [pscustomobject]@{ Name=$name; DisplayName=$service.DisplayName
+                State=$state; StartMode=$mode; ProcessId=0 }
+        } finally { if ($service) { $service.Dispose() } }
     })
 }
 
