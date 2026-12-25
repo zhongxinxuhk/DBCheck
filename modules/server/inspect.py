@@ -88,16 +88,13 @@ class RemoteSystemInfoCollector:
         try:
             self.ssh_client = paramiko.SSHClient()
             self.ssh_client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-            if self.key_file:
-                private_key = paramiko.RSAKey.from_private_key_file(self.key_file, self.key_password)
-                self.ssh_client.connect(hostname=self.host, port=self.port,
-                                        username=self.username, pkey=private_key, timeout=15)
-            else:
-                self.ssh_client.connect(hostname=self.host, port=self.port,
-                                        username=self.username, password=self.password,
-                                        timeout=15, look_for_keys=False, allow_agent=False)
+            from modules.ssh import host_connect_kwargs
+            self.ssh_client.connect(**host_connect_kwargs(
+                self.host, self.port, self.username, self.password, self.key_file, self.key_password))
             return True
-        except Exception:
+        except Exception as exc:
+            self.disconnect()
+            self.connection_error = type(exc).__name__
             return False
 
     def disconnect(self):
@@ -1075,7 +1072,7 @@ def test_ssh_connection(ssh_host, ssh_port=22, ssh_user='root',
         if collector.connect():
             collector.disconnect()
             return True, 'SSH 连接成功'
-        return False, 'SSH 连接失败'
+        return False, 'SSH 连接失败: ' + getattr(collector, 'connection_error', 'unknown')
     except Exception as e:
         return False, f'SSH 连接失败: {e}'
 

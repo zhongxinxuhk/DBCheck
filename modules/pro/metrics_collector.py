@@ -1302,7 +1302,7 @@ class MetricsCollector:
     def _collect_host(self, inst: dict) -> dict:
         """采集目标机的宿主资源。
 
-        - 配置了 SSH → 走远端采集；若远端失败/无数据，返回 {}（该目标显示
+        - 配置了 SSH → 走远端采集；若远端失败/无数据，返回不可用原因（该目标显示
           “宿主资源不可用”），**绝不回退到中心机本机数据**（否则会把中心机指标
           误标成目标机的，造成“错机器”误导）。
         - 未配置 SSH → **先判定数据库实例是否真与 DBCheck 同机**：
@@ -1334,13 +1334,8 @@ class MetricsCollector:
                 # remote 可能是：真实数据 / {'host_collector_source':'unavailable','host_error':...}
                 if remote and remote.get('host_collector_source') != 'unavailable':
                     return remote
-                # 远端失败/无数据：同机实例（ssh_host 指向中心机自身）误配 SSH 时，
-                # 合法回退本机采集（本就同机，不会“错机器”）；其余情况把失败原因
-                # 直接带进 snapshot，前端显示“宿主资源不可用：原因”，不再静默成
-                # 无意义的“暂无宿主数据”。
-                if _is_self_host(ssh['host']):
-                    print(f"[metrics] SSH 远端无数据，{ssh['host']} 判定为本机 → 回退本机采集", flush=True)
-                    return self._collect_host_local()
+                # 即便 SSH 地址为回环地址，也可能是端口映射到另一台主机。
+                # 显式 SSH 失败时保留错误，禁止用中心机指标替代。
                 reason = (remote or {}).get('host_error') or 'SSH 远端无数据（连接失败或目标无产出）'
                 print(f"[metrics] {ssh['host']} 宿主采集不可用: {reason}", flush=True)
                 return _host_unavailable(reason)
@@ -1466,32 +1461,9 @@ class MetricsCollector:
             这是 sshd 的 MaxStartups 瞬时拥塞所致，退避后通常自愈，避免误判为「无数据」。
         """
         import paramiko
-        kwargs = {
-            'hostname': ssh['host'],
-            'port': int(ssh['port']),
-            'username': ssh['user'],
-            'timeout': 15,
-            'banner_timeout': 10,
-            'auth_timeout': 15,
-            'look_for_keys': False,
-            'allow_agent': False,
-        }
-        if ssh['key_file'] and os.path.isfile(ssh['key_file']):
-            try:
-                if ssh['key_password']:
-                    key_password = ssh['key_password']
-                else:
-                    key_password = None
-                pkey = paramiko.RSAKey.from_private_key_file(ssh['key_file'], key_password)
-                kwargs['pkey'] = pkey
-            except Exception:
-                try:
-                    pkey = paramiko.Ed25519Key.from_private_key_file(ssh['key_file'])
-                    kwargs['pkey'] = pkey
-                except Exception:
-                    pass
-        if 'pkey' not in kwargs and ssh['password']:
-            kwargs['password'] = ssh['password']
+        from modules.ssh import host_connect_kwargs
+        kwargs = host_connect_kwargs(ssh['host'], ssh['port'], ssh['user'], ssh.get('password'),
+                                     ssh.get('key_file'), ssh.get('key_password'))
         # 默认走纯 Shell(/proc) 采集：目标机零依赖（无需 Python/psutil）。
         # 仅当实例显式 host_ebpf=True 且目标机装有 Python 时，才走 Python+eBPF 路径。
         enable_ebpf = bool(inst.get('host_ebpf')) if inst else False
@@ -1524,7 +1496,7 @@ class MetricsCollector:
                     "if [ -n \"$PYBIN\" ] && [ \"" + ebpf_flag + "\" = \"1\" ]; then "
                     "  \"$PYBIN\" - --window 0.5 --max-time 8; "
                     "elif [ -n \"$SHBIN\" ]; then "
-                    "  \"$SHBIN\" -s; "
+                    "  LC_ALL=C \"$SHBIN\" -s; "
                     "else "
                     "  echo 'DBCheck: no bash/sh/python interpreter found on target'; exit 3; "
                     "fi"
@@ -1533,8 +1505,17 @@ class MetricsCollector:
                 script_to_run = py_src if (ebpf_flag == '1') else sh_src
                 is_windows = 'openssh_for_windows' in str(getattr(tp, 'remote_version', '')).lower()
                 if not is_windows:
-                    host = self._run_host_script(client, bootstrap, script_to_run)
+                    try:
+                        host = self._run_host_script(client, bootstrap, script_to_run)
+                    except (OSError, EOFError) as exc:
+                        # A non-POSIX shell may close stdin before the script is sent.
+                        # Only try another channel on a still-live SSH transport.
+                        if isinstance(exc, TimeoutError) or not tp or not tp.is_active():
+                            raise
+                        host = _host_unavailable('POSIX 命令通道提前关闭')
                     if host.get('host_collector_source') not in (None, 'unavailable'):
+                        if 'host_swap' in host:
+                            host.setdefault('host_swap_pct', host['host_swap'])
                         return host
 
                 import base64
