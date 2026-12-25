@@ -29,18 +29,26 @@ $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 try { $OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
-# Prefer local WMI on Windows PowerShell. Repeated CIM initialization over
-# OpenSSH can consume the entire sample deadline on restricted accounts.
-$hasCim = $false
-try { if (-not (Get-Command Get-WmiObject -ErrorAction SilentlyContinue)) { $hasCim = $true } } catch {}
+# Probe once. Repeating a denied WMI request for each metric can exhaust
+# the SSH deadline before even a basic memory sample reaches the client.
+$osObj = $null
+$hasCim = [bool](Get-Command Get-CimInstance -ErrorAction SilentlyContinue)
+try {
+    if ($hasCim) {
+        $osObj = Get-CimInstance -ClassName Win32_OperatingSystem -OperationTimeoutSec 2 -ErrorAction Stop
+    } else {
+        $osObj = Get-WmiObject -Class Win32_OperatingSystem -ErrorAction Stop
+    }
+} catch {}
 
 function Get-WmiObj([string]$class, [string]$filter = '') {
+    if (-not $osObj) { return }
+    $argsMap = @{}
+    if ($filter) { $argsMap.Filter = $filter }
     if ($hasCim) {
-        if ($filter) { return Get-CimInstance -ClassName $class -Filter $filter }
-        return Get-CimInstance -ClassName $class
+        return Get-CimInstance -ClassName $class -OperationTimeoutSec 2 @argsMap
     }
-    if ($filter) { return Get-WmiObject -Class $class -Filter $filter }
-    return Get-WmiObject -Class $class
+    return Get-WmiObject -Class $class @argsMap
 }
 
 # -- Config ----------------------------------------------------------------
@@ -127,9 +135,15 @@ if (-not $cpuPct) {
 
 $memTotalB = 0.0; $memAvailB = 0.0; $memUsedB = 0.0; $memPct = 0.0
 try {
-    $osObj = Get-WmiObj 'Win32_OperatingSystem'
-    $memTotalB = [double]$osObj.TotalVisibleMemorySize * 1024
-    $memAvailB = [double]$osObj.FreePhysicalMemory * 1024
+    if ($osObj) {
+        $memTotalB = [double]$osObj.TotalVisibleMemorySize * 1024
+        $memAvailB = [double]$osObj.FreePhysicalMemory * 1024
+    } else {
+        Add-Type -AssemblyName Microsoft.VisualBasic
+        $machine = New-Object Microsoft.VisualBasic.Devices.ComputerInfo
+        $memTotalB = [double]$machine.TotalPhysicalMemory
+        $memAvailB = [double]$machine.AvailablePhysicalMemory
+    }
     $memUsedB = $memTotalB - $memAvailB
     if ($memUsedB -lt 0) { $memUsedB = 0 }
     if ($memTotalB -gt 0) { $memPct = $memUsedB / $memTotalB * 100.0 }
@@ -178,6 +192,16 @@ if ($dtSec -le 0) { $dtSec = 1.0 }
 # -- Windows services ------------------------------------------------------
 $allServices = @()
 try { $allServices = @(Get-WmiObj 'Win32_Service') } catch {}
+if (-not $allServices.Count) {
+    $allServices = @(Get-Service | ForEach-Object {
+        if (Test-ServicePattern $_.Name $patterns) {
+            $mode = [string]$_.StartType
+            if ($mode -eq 'Automatic') { $mode = 'Auto' }
+            [pscustomobject]@{ Name=$_.Name; DisplayName=$_.DisplayName
+                State=[string]$_.Status; StartMode=$mode; ProcessId=0 }
+        }
+    })
+}
 
 # How many services share each PID. svchost.exe hosts many services, so its
 # CPU / working set cannot be split per service; we surface that explicitly
@@ -297,4 +321,11 @@ $out = [ordered]@{
     host_service_sample_ms  = [int]($dtSec * 1000)
 }
 
+if (-not $osObj) {
+    # Unknown counters must not be reported as measured zeroes.
+    foreach ($key in @($out.Keys)) {
+        if ($key -match '^host_(disk_|swap|cpu$)') { $out.Remove($key) }
+    }
+    $out.host_wmi_available = $false
+}
 Write-Output ($out | ConvertTo-Json -Compress -Depth 8)
