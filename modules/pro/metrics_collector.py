@@ -1429,13 +1429,23 @@ class MetricsCollector:
                 else:
                     time.sleep(0.025)
 
+            try:
+                error = err.decode('utf-8-sig').strip()
+            except UnicodeDecodeError:
+                error = err.decode('gb18030', errors='replace').strip()
+            error = ' '.join(error.split())[:200]
             if channel.recv_exit_status() != 0 or not out:
-                error = err.decode('utf-8', errors='replace').strip()
                 return _host_unavailable(error[:200] or '远端宿主脚本未产出数据')
             try:
+                if command.startswith('powershell.exe '):
+                    # Ignore login banners only when the launcher marked a unique payload.
+                    marker = b'DBPULSE_JSON:'
+                    frames = [line.partition(marker)[2] for line in out.splitlines() if marker in line]
+                    if len(frames) == 1:
+                        out = frames[0]
                 data = json.loads(out.decode('utf-8-sig'))
             except (ValueError, UnicodeError):
-                return _host_unavailable('远端宿主脚本输出非有效 JSON')
+                return _host_unavailable('远端宿主脚本输出非有效 JSON' + ('：' + error if error else ''))
             return data if isinstance(data, dict) else _host_unavailable('远端宿主脚本未返回 JSON 对象')
         finally:
             channel.close()
@@ -1521,21 +1531,35 @@ class MetricsCollector:
                 )
                 # 按 ebpf_flag 选择要经 stdin 喂给远端的脚本（bootstrap 已按同标志选解释器）。
                 script_to_run = py_src if (ebpf_flag == '1') else sh_src
-                host = self._run_host_script(client, bootstrap, script_to_run)
-                if host.get('host_collector_source') not in (None, 'unavailable'):
-                    return host
+                is_windows = 'openssh_for_windows' in str(getattr(tp, 'remote_version', '')).lower()
+                if not is_windows:
+                    host = self._run_host_script(client, bootstrap, script_to_run)
+                    if host.get('host_collector_source') not in (None, 'unavailable'):
+                        return host
 
+                import base64
                 from pathlib import Path
                 try:
                     windows_script = Path(__file__).with_name('remote_host_windows.ps1').read_text(encoding='ascii')
                 except OSError:
-                    return host
-                command = ('powershell.exe -NoLogo -NoProfile -NonInteractive -Command '
-                           '"[scriptblock]::Create([Console]::In.ReadToEnd()).Invoke()"')
+                    return _host_unavailable('Windows 宿主采集脚本缺失或不可读') if is_windows else host
+                # Keep the command independent of cmd/PowerShell quoting. Write the
+                # compact JSON directly without PowerShell host formatting.
+                launcher = (
+                    '$ErrorActionPreference="Stop"; '
+                    '$source=[Console]::In.ReadToEnd(); '
+                    '$result = & ([scriptblock]::Create($source)); '
+                    'if ($result -isnot [string]) { exit 3 }; '
+                    '[Console]::WriteLine("DBPULSE_JSON:" + $result)'
+                )
+                encoded = base64.b64encode(launcher.encode('utf-16-le')).decode('ascii')
+                command = 'powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + encoded
                 windows = self._run_host_script(client, command, windows_script, timeout=15)
                 if windows.get('host_collector_source') == 'powershell':
                     return windows
                 reason = windows.get('host_error') or '未返回 Windows 指标'
+                if is_windows:
+                    return _host_unavailable(f"PowerShell: {reason}")
                 return _host_unavailable(f"{host.get('host_error') or 'POSIX 采集不可用'}；PowerShell: {reason}")
             except Exception as e:
                 last_err = e

@@ -109,3 +109,37 @@ def test_windows_host_metrics_are_collected_only_after_posix_fails(monkeypatch):
     assert command.startswith('powershell.exe ')
     assert 'Win32_Service' in script
     peer.close.assert_called_once()
+
+
+def test_windows_openssh_skips_posix(monkeypatch):
+    collector = MetricsCollector(db_path=':memory:')
+    peer = Mock()
+    peer.get_transport.return_value.remote_version = 'SSH-2.0-OpenSSH_for_Windows_9.5'
+    monkeypatch.setattr('paramiko.SSHClient', lambda: peer)
+    run = Mock(return_value={'host_collector_source': 'powershell'})
+    monkeypatch.setattr(collector, '_run_host_script', run)
+    collector._collect_host_via_ssh(dict(host='fixture', port=22, user='fixture',
+                                         key_file='', password=''))
+    run.assert_called_once()
+    assert run.call_args.args[1].startswith('powershell.exe ')
+    peer.close.assert_called_once()
+
+
+def test_windows_ssh_output():
+    def collect(out, err=b''):
+        peer = Mock()
+        channel = Mock()
+        peer.exec_command.return_value = Mock(), Mock(channel=channel), Mock()
+        channel.recv_ready.side_effect = [True, False, False]
+        channel.recv.return_value = out
+        channel.recv_stderr_ready.side_effect = [True, False]
+        channel.recv_stderr.return_value = err
+        channel.recv_exit_status.return_value = 0
+        result = MetricsCollector._run_host_script(peer, 'powershell.exe -Command test', '')
+        channel.close.assert_called_once()
+        return result
+
+    assert collect(b'banner\r\nDBPULSE_JSON:{"host_collector_source":"powershell"}\r\n') == {
+        'host_collector_source': 'powershell'}
+    assert '找不到路径' in collect(b'', '找不到路径'.encode('gbk'))['host_error']
+    assert collect(b'bad data')['host_collector_source'] == 'unavailable'
