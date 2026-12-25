@@ -26,7 +26,8 @@ def test_postgres_replay_lag_only_allows_builtin_signature():
     assert_inspection_sql(
         "SELECT EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::float"
     )
-    for call in ('pg_last_xact_replay_timestamp(1)', 'app.pg_last_xact_replay_timestamp()'):
+    for call in ('pg_last_wal_replay_lsn(1)', 'app.pg_last_wal_replay_lsn()',
+                 'pg_last_xact_replay_timestamp(1)', 'app.pg_last_xact_replay_timestamp()'):
         with pytest.raises(ValueError):
             assert_inspection_sql('SELECT ' + call)
 
@@ -233,3 +234,31 @@ def test_oracle_editor_isolated_read_only_rows_and_cleanup(monkeypatch):
     assert worker._query_batch(payload, {})['q0']['error']
     cur.execute.assert_not_called()
     conn.close.assert_called_once()
+
+
+@pytest.mark.parametrize('age,streaming,caught_up,expected', [
+    (None, False, None, None), (65, True, True, 0), (12, True, False, 12),
+    (65, False, True, 65), (5, True, None, 5), (-2, True, False, 0),
+])
+def test_postgres_streaming_lag(age, streaming, caught_up, expected):
+    from modules.pro.metrics_collector import MetricsCollector
+
+    conn = Mock(server_version=170000)
+    cur = conn.cursor.return_value
+    cur.execute.side_effect = assert_inspection_sql
+    cur.fetchone.side_effect = [None, (age,), (streaming, caught_up)]
+    result = MetricsCollector._collect_postgres(None, conn)
+    assert result.get('replay_lag_sec') == expected
+    assert cur.execute.call_count == (2 if age is None else 3)
+    cur.close.assert_called_once()
+
+
+def test_postgres_lag_missing_receiver_view_preserves_age():
+    from modules.pro.metrics_collector import MetricsCollector
+
+    conn = Mock(server_version=170000)
+    cur = conn.cursor.return_value
+    cur.execute.side_effect = [None, None, PermissionError()]
+    cur.fetchone.side_effect = [None, (8,)]
+    assert MetricsCollector._collect_postgres(None, conn)['replay_lag_sec'] == 8
+    cur.close.assert_called_once()
