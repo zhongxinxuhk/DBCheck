@@ -1671,7 +1671,7 @@ def main():
             else:
                 events.put(("online_release", (online, release)))
 
-        action(check, "正在检查 GitHub 发行版…", updating=True)
+        action(check, "正在检查更新…", updating=True)
 
     def show_online_release(result):
         if quitting or closing.is_set():
@@ -1688,7 +1688,7 @@ def main():
             return
         online, release = result
         if release is None:
-            messagebox.showinfo("在线更新", "GitHub 上暂无高于本机版本的正式发行版。", parent=root)
+            messagebox.showinfo("在线更新", "已经是最新版", parent=root)
             return
         if online_update_dialog(root, release) and not quitting and not closing.is_set():
             action(

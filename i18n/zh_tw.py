@@ -3764,3 +3764,24 @@ ZH_TW.update({
     "webui.screen_hm_risk": "異常",
     "webui.screen_hm_tip": "點擊列查看詳情",
 })
+
+
+# 监控大屏「数字孪生」3D 园区视图（按需加载，默认不初始化 WebGL）
+ZH_TW.update({
+    "webui.screen_view_vr": "數位孿生",
+    "webui.screen_vr_title": "數位孿生 · 資料庫園區",
+    "webui.screen_vr_decor": "裝飾",
+    "webui.screen_vr_decor_tip": "按需載入樹木與雲；關閉即釋放",
+    "webui.screen_vr_reset": "重置視角",
+    "webui.screen_vr_hint": "拖曳旋轉 · 滾輪縮放 · 懸停查看 · 點擊下鑽",
+    "webui.screen_vr_tip_click": "點擊建築查看詳情",
+    "webui.screen_vr_flow": "資料流動",
+    "webui.screen_vr_cluster": "資料來源建築",
+    "webui.screen_vr_name": "名稱",
+    "webui.screen_vr_port": "連接埠",
+    "webui.screen_vr_sec_source": "資料來源",
+    "webui.screen_vr_sec_live": "即時指標",
+    "webui.screen_vr_park_unit": " 個資料來源",
+    "webui.screen_vr_core_sub": "資料核心 · 全局匯聚",
+    "webui.screen_vr_park_empty": "暫無實例",
+})
