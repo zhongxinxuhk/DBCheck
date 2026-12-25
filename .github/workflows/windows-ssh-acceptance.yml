@@ -50,41 +50,14 @@ jobs:
             Write-Output "::add-mask::$env:QA_PASSWORD"
             $user = New-LocalUser dbpulseqa -Password (ConvertTo-SecureString $env:QA_PASSWORD -AsPlainText -Force)
             Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
+            $database = Get-Service -Name 'postgresql*' -ErrorAction Stop | Select-Object -First 1
+            if ($database.Status -ne 'Running') { Start-Service $database.Name }
             Start-Service sshd
             @'
           import os
           from modules.pro.metrics_collector import MetricsCollector
           collector = MetricsCollector(db_path=':memory:')
           ssh = dict(host='127.0.0.1', port=52222, user='dbpulseqa', password=os.environ.pop('QA_PASSWORD'))
-          import time,base64
-          original = collector._run_host_script
-          def diagnose(client,command,script,timeout):
-              t=time.monotonic()
-              loader=base64.b64decode(command.split()[-1]).decode('utf-16-le')
-              def mark(i):
-                  return f'[Console]::Error.WriteLine("phase{i}"); '
-              for i,token in enumerate(['$hasCim =', '$cpuObj =', '$perfCpu =', '$t0 =', '$allServices =', '$out =', 'Write-Output ($out']):
-                  script=script.replace(token,mark(i+3)+token,1)
-              import re
-              loader=re.sub(r'[$]size=[0-9]+;',f'$size={len(script)};',loader)
-              loader=mark(1)+loader.replace('$source=',mark(2)+'$source=')
-              command=command.rsplit(' ',1)[0]+' '+base64.b64encode(loader.encode('utf-16-le')).decode()
-              stdin,stdout,stderr=client.exec_command(command,timeout=40)
-              print('opened',time.monotonic()-t,flush=True)
-              stdin.write(script)
-              stdin.flush()
-              stdout.channel.shutdown_write()
-              while time.monotonic()-t<100:
-                  c=stdout.channel
-                  if c.recv_stderr_ready():
-                      data=c.recv_stderr(4096)
-                      print('stderr',re.findall(b'phase[0-9]+',data),len(data),time.monotonic()-t,flush=True)
-                  elif c.recv_ready(): print('out',len(c.recv(4096)),time.monotonic()-t,flush=True)
-                  elif c.exit_status_ready(): break
-                  else: time.sleep(0.05)
-              stdout.channel.close()
-              return original(client,command,script,timeout)
-          collector._run_host_script=diagnose
           for sample in range(2):
               data = collector._collect_host_via_ssh(ssh, max_retries=1)
               assert data.get('host_collector_source') == 'powershell', data.get('host_error', '')[:200]

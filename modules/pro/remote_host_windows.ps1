@@ -29,10 +29,10 @@ $ProgressPreference = 'SilentlyContinue'
 try { [Console]::OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 try { $OutputEncoding = [Text.Encoding]::UTF8 } catch {}
 
-# CIM cmdlets are missing on PowerShell 2.0 and can be blocked by policy on
-# hardened hosts; Get-WmiObject is the always-present equivalent. Probe once.
+# Prefer local WMI on Windows PowerShell. Repeated CIM initialization over
+# OpenSSH can consume the entire sample deadline on restricted accounts.
 $hasCim = $false
-try { if (Get-Command Get-CimInstance -ErrorAction Stop) { $hasCim = $true } } catch {}
+try { if (-not (Get-Command Get-WmiObject -ErrorAction SilentlyContinue)) { $hasCim = $true } } catch {}
 
 function Get-WmiObj([string]$class, [string]$filter = '') {
     if ($hasCim) {
