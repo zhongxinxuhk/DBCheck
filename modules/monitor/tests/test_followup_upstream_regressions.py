@@ -1,6 +1,7 @@
 # Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
+import base64
 import sqlite3
 from unittest.mock import Mock
 
@@ -108,6 +109,10 @@ def test_windows_host_metrics_are_collected_only_after_posix_fails(monkeypatch):
     _, command, script = run.call_args.args
     assert command.startswith('powershell.exe ')
     assert 'Win32_Service' in script
+    launcher = base64.b64decode(command.split()[-1]).decode('utf-16-le')
+    assert 'ReadToEnd' not in launcher
+    assert f'$size={len(script.encode("ascii"))};' in launcher
+    assert 'if ($n -le 0) { exit 2 }' in launcher
     peer.close.assert_called_once()
 
 
