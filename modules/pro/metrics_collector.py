@@ -1400,9 +1400,13 @@ class MetricsCollector:
 
     @staticmethod
     def _run_host_script(client, command, script, timeout=12):
-        stdin, stdout, _ = client.exec_command(command, timeout=timeout)
+        # OpenSSH for Windows can spend ~20s provisioning the first login profile.
+        # Bound channel setup separately from the script and output deadlines.
+        opening = max(30, timeout) if command.startswith('powershell.exe ') else timeout
+        stdin, stdout, _ = client.exec_command(command, timeout=opening)
         channel = stdout.channel
         try:
+            channel.settimeout(timeout)
             stdin.write(script)
             stdin.flush()
             channel.shutdown_write()
@@ -1528,7 +1532,15 @@ class MetricsCollector:
                 # compact JSON directly without PowerShell host formatting.
                 launcher = (
                     '$ErrorActionPreference="Stop"; '
-                    '$source=[Console]::In.ReadToEnd(); '
+                    # Windows OpenSSH can keep stdin open after SSH EOF. Consume
+                    # exactly the bundled ASCII script and reject a short frame.
+                    f'$size={len(windows_script)}; '
+                    '$stream=[Console]::OpenStandardInput(); '
+                    '$buf=New-Object byte[] $size; $pos=0; '
+                    'while ($pos -lt $size) { '
+                    '$n=$stream.Read($buf,$pos,($size-$pos)); '
+                    'if ($n -le 0) { exit 2 }; $pos+=$n }; '
+                    '$source=[Text.Encoding]::ASCII.GetString($buf); '
                     '$result = & ([scriptblock]::Create($source)); '
                     'if ($result -isnot [string]) { exit 3 }; '
                     '[Console]::WriteLine("DBPULSE_JSON:" + $result)'
