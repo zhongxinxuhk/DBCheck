@@ -51,6 +51,7 @@ jobs:
             $user = New-LocalUser dbpulseqa -Password (ConvertTo-SecureString $env:QA_PASSWORD -AsPlainText -Force)
             Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
             $database = Get-Service -Name 'postgresql*' -ErrorAction Stop | Select-Object -First 1
+            Set-Service -Name $database.Name -StartupType Manual
             if ($database.Status -ne 'Running') { Start-Service $database.Name }
             Start-Service sshd
             @'
