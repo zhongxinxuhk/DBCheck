@@ -22,6 +22,15 @@ def test_postgres_session_templates_pass_readonly_guards():
             assert_readonly_sql('SELECT ' + call)
 
 
+def test_postgres_replay_lag_only_allows_builtin_signature():
+    assert_inspection_sql(
+        "SELECT EXTRACT(EPOCH FROM (now() - pg_last_xact_replay_timestamp()))::float"
+    )
+    for call in ('pg_last_xact_replay_timestamp(1)', 'app.pg_last_xact_replay_timestamp()'):
+        with pytest.raises(ValueError):
+            assert_inspection_sql('SELECT ' + call)
+
+
 def test_archive_count_preserves_custom_sql_and_older_servers():
     key = 'pg_archive_ready'
     sql = next(q['sql'] for chapter in POSTGRESQL_DEFAULT_CHAPTERS
