@@ -52,10 +52,19 @@ jobs:
             Add-LocalGroupMember -SID S-1-5-32-545 -Member $user
             Start-Service sshd
             @'
-          import os
+          import os, time, paramiko
           from modules.pro.metrics_collector import MetricsCollector
           collector = MetricsCollector(db_path=':memory:')
           ssh = dict(host='127.0.0.1', port=52222, user='dbpulseqa', password=os.environ.pop('QA_PASSWORD'))
+          # First login provisions a fresh Windows profile on a disposable VM.
+          started = time.monotonic()
+          with paramiko.SSHClient() as client:
+              client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+              client.connect(ssh['host'], port=ssh['port'], username=ssh['user'], password=ssh['password'],
+                             look_for_keys=False, allow_agent=False, timeout=10, auth_timeout=15)
+              _, out, _ = client.exec_command('echo DBPulseReady', timeout=60)
+              assert b'DBPulseReady' in out.read()
+              print('First profile ready in seconds', round(time.monotonic() - started, 1))
           for sample in range(2):
               data = collector._collect_host_via_ssh(ssh, max_retries=1)
               assert data.get('host_collector_source') == 'powershell', data.get('host_error', '')[:200]
