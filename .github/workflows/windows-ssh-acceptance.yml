@@ -53,6 +53,12 @@ jobs:
             $database = Get-Service -Name 'postgresql*' -ErrorAction Stop | Select-Object -First 1
             Set-Service -Name $database.Name -StartupType Manual
             if ($database.Status -ne 'Running') { Start-Service $database.Name }
+            # Grant only SERVICE_QUERY_CONFIG and SERVICE_QUERY_STATUS for this fixture.
+            $acl = (sc.exe sdshow $database.Name | Where-Object { $_ -match '^D:' }).Trim()
+            $descriptor = [System.Security.AccessControl.CommonSecurityDescriptor]::new($false, $false, $acl)
+            $descriptor.DiscretionaryAcl.AddAccess('Allow', $user.SID, 5, 'None', 'None')
+            sc.exe sdset $database.Name ($descriptor.GetSddlForm('Access'))
+            if ($LASTEXITCODE) { throw 'Cannot grant service query permissions' }
             Start-Service sshd
             @'
           import os
@@ -63,7 +69,7 @@ jobs:
               data = collector._collect_host_via_ssh(ssh, max_retries=1)
               assert data.get('host_collector_source') == 'powershell', data.get('host_error', '')[:200]
               print('Windows counters', {k: data.get(k) for k in (
-                  'host_os', 'host_services_count', 'host_services_running', 'host_cpu_count', 'host_wmi_available')})
+                  'host_services_unreadable', 'host_os', 'host_services_count', 'host_services_running', 'host_cpu_count', 'host_wmi_available')})
               assert data['host_os'] == 'windows' and data['host_services_running'] > 0
               assert data['host_mem_total'] > 0 and data['host_cpu_count'] > 0
               print('Windows OpenSSH metrics verified', sample + 1)
@@ -71,6 +77,7 @@ jobs:
             if ($LASTEXITCODE) { throw 'Collector test failed' }
           } finally {
             Stop-Service sshd -ErrorAction Continue
+            if ($acl) { sc.exe sdset $database.Name $acl }
             if ($user) { Remove-LocalUser -InputObject $user }
             Remove-Item Env:QA_PASSWORD -ErrorAction SilentlyContinue
             if (Test-Path $backup) { Move-Item $backup $file -Force }

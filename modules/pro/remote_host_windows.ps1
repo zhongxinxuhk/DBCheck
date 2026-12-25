@@ -190,23 +190,26 @@ $dtSec = ($t1 - $t0).TotalSeconds
 if ($dtSec -le 0) { $dtSec = 1.0 }
 
 # -- Windows services ------------------------------------------------------
+$unreadable = 0
 $allServices = @()
 try { $allServices = @(Get-WmiObj 'Win32_Service') } catch {}
 if (-not $allServices.Count) {
     # Network logons may query named services but cannot enumerate the SCM.
     Add-Type -AssemblyName System.ServiceProcess
     $registry = Get-Item 'HKLM:\SYSTEM\CurrentControlSet\Services'
+    if (-not $registry) { $unreadable++ }
     $allServices = @(foreach ($name in $registry.GetSubKeyNames()) {
         if (-not (Test-ServicePattern $name $patterns)) { continue }
-        $service = New-Object System.ServiceProcess.ServiceController($name)
+        $service = $null
         try {
+            $service = New-Object System.ServiceProcess.ServiceController -ArgumentList $name -ErrorAction Stop
             $state = [string]$service.Status
-            if (-not $state) { continue }
+            if (-not $state) { $unreadable++; continue }
             $mode = [string]$service.StartType
             if ($mode -eq 'Automatic') { $mode = 'Auto' }
             [pscustomobject]@{ Name=$name; DisplayName=$service.DisplayName
                 State=$state; StartMode=$mode; ProcessId=0 }
-        } finally { if ($service) { $service.Dispose() } }
+        } catch { $unreadable++ } finally { if ($service) { $service.Dispose() } }
     })
 }
 
@@ -318,6 +321,7 @@ $out = [ordered]@{
     host_disk_read_ms       = [long]$diskReadMs
     host_disk_write_ms      = [long]$diskWriteMs
     host_services           = $services
+    host_services_unreadable = $unreadable
     host_services_count     = $services.Count
     host_services_running   = $runningCount
     host_services_stopped   = ($stoppedCount + $disabledStopped)
@@ -328,6 +332,11 @@ $out = [ordered]@{
     host_service_sample_ms  = [int]($dtSec * 1000)
 }
 
+if ($unreadable -and -not $services.Count) {
+    foreach ($key in @($out.Keys)) {
+        if ($key -like 'host_services_*' -and $key -ne 'host_services_unreadable') { $out.Remove($key) }
+    }
+}
 if (-not $osObj) {
     # Unknown counters must not be reported as measured zeroes.
     foreach ($key in @($out.Keys)) {
