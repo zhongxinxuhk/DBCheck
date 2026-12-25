@@ -5213,18 +5213,34 @@ def api_notifier_get():
 
 @app.route('/api/notifier/config', methods=['POST'])
 def api_notifier_save():
-    """保存通知配置"""
+    """保存通知配置（邮件 / Webhook / 报告基址 / 告警通知策略）。
+
+    alert_policy 无效或为空时抛 ValueError → 400 + 明确中文提示，
+    不会静默写入破坏原有策略。
+    """
     try:
         data = request.json or {}
         from modules.notify import save_notifier_config
-        save_notifier_config(
+        if 'alert_policy' in data:
+            from flask import g
+            actor = g.security_principal
+            if not (actor.is_admin and actor.tenant_id == 1):
+                return jsonify(ok=False, error='仅安装租户管理员可设置通知策略'), 403
+            if not isinstance(data['alert_policy'], dict):
+                raise ValueError('通知策略须为对象')
+        saved = save_notifier_config(
             email_cfg=data.get('email'),
             webhook_cfg=data.get('webhook'),
             # 用 in 区分「未传」（邮件 / Webhook 各自的保存请求，不能误清空）
             # 与「传空串」（管理员主动清空，回退到自动探测）
-            report_base_url=data.get('report_base_url') if 'report_base_url' in data else None
+            report_base_url=data.get('report_base_url') if 'report_base_url' in data else None,
+            alert_policy=data.get('alert_policy')
         )
+        if not saved:
+            return jsonify(ok=False, error='通知配置写入失败'), 500
         return jsonify({'ok': True, 'msg': 'Configuration saved'})
+    except ValueError as e:
+        return jsonify({'ok': False, 'error': str(e)}), 400
     except Exception as e:
         return jsonify({'ok': False, 'error': str(e)}), 500
 
@@ -5559,7 +5575,14 @@ def api_monitor_slow_queries():
             get_monitor_engine,
         )
         engine = get_monitor_engine()
-        data, status = engine.get_page_snapshot(slow_queries=True)
+        window = request.args.get('window', '0')
+        if window not in ('0', '5', '15', '60'):
+            return jsonify(ok=False, error='无效的统计时段'), 400
+        baseline = None
+        if window == '0':
+            data, status = engine.get_page_snapshot(slow_queries=True)
+        else:
+            data, status, baseline = engine.slow_window(int(window) * 60)
         instances = None
         try:
             from modules.pro.instance_manager import get_instance_manager
@@ -5569,10 +5592,17 @@ def api_monitor_slow_queries():
             instances = None
         sources = build_slow_source_catalog(instances, data)
         items = flatten_slow_queries(data, sources)
+        for source in sources:
+            snap = data.get(source['instance_id']) or {}
+            source['coverage'] = ('待采集' if not snap or snap.get('pending') else
+                                  '采集异常' if snap.get('error') else
+                                  '无累计计数' if window != '0' and not snap.get('cumulative') else
+                                  '有样本' if source.get('slow_count') else '无样本')
         return jsonify({
             'ok': True,
             'items': items,
             'sources': sources,
+            'baseline': baseline,
             'status': status,
         })
     except Exception as e:
@@ -6916,6 +6946,40 @@ def _connect_oracle_thick_fallback(user, password, dsn, sysdba=False):
 #  SQL 编辑器 API（数据库树 / 对象列表）
 # ══════════════════════════════════════════════════════════════
 
+def _oracle_editor(source, operation, database='', sql=''):
+    """Run in the existing isolated worker, which owns the target lease and tunnel."""
+    from modules.monitor.worker_transport import run_monitor_worker
+
+    queries = {
+        'schemas': ['SELECT username FROM all_users ORDER BY username'],
+        'objects': ['SELECT table_name FROM all_tables WHERE owner = ? ORDER BY table_name',
+                    'SELECT view_name FROM all_views WHERE owner = ? ORDER BY view_name'],
+        'query': [sql],
+    }[operation]
+    payload = dict(source=source, db_type='oracle_jdbc', editor=True, timeout=30, queries=queries)
+    if operation == 'objects':
+        payload['owner'] = (database or '').upper()
+    try:
+        response = run_monitor_worker(payload, timeout=35)
+        if response.get('status') == 'deferred':
+            return jsonify(error='Oracle JDBC 连接额度已满，请稍后重试'), 429
+        results = [response.get('q%d' % i) for i in range(len(queries))]
+        if response.get('fatal') or any(not r or r.get('error') for r in results):
+            return jsonify(error='Oracle JDBC 查询失败，请检查连接、只读权限及结果上限（1000 行）'), 400
+        rows = results[0]['rows']
+        if operation == 'schemas':
+            return jsonify(db_type='oracle', databases=[r[0] for r in rows])
+        if operation == 'objects':
+            return jsonify(db_type='oracle', database=database, tables=[r[0] for r in rows],
+                           views=[r[0] for r in results[1]['rows']])
+        return jsonify(columns=results[0]['columns'], rows=rows, row_count=len(rows),
+                       cursor_id=None, has_more=False)
+    except TimeoutError:
+        return jsonify(error='Oracle JDBC 查询超时'), 504
+    except Exception:
+        return jsonify(error='Oracle JDBC 子进程执行失败'), 500
+
+
 @app.route('/api/pro/datasources/<ds_id>/databases', methods=['GET'])
 def api_ds_databases(ds_id):
     """返回某数据源的数据库列表（会用真实密码连库，必须先过可见性判定）"""
@@ -6937,6 +7001,8 @@ def api_ds_databases(ds_id):
     if db_type == 'pg':
         db_type = 'postgresql'
 
+    if (inst.get('db_type') or '').lower() == 'oracle_jdbc':
+        return _oracle_editor(inst, 'schemas')
     try:
         with inspection_lease(inst, db_type, wait=0):
             return _api_ds_databases_with_lease(inst, db_type, _apply_tunnel)
@@ -7212,6 +7278,8 @@ def api_ds_objects(ds_id):
     if db_type == 'pg':
         db_type = 'postgresql'
 
+    if (inst.get('db_type') or '').lower() == 'oracle_jdbc':
+        return _oracle_editor(inst, 'objects', database)
     try:
         with inspection_lease(inst, db_type, wait=0):
             return _api_ds_objects_with_lease(inst, db_type, database, _apply_tunnel)
@@ -7783,6 +7851,8 @@ def api_execute_sql():
     if db_type == 'pg':
         db_type = 'postgresql'
 
+    if (db_info.get('db_type') or '').lower() == 'oracle_jdbc':
+        return _oracle_editor(db_info, 'query', database, sql)
     try:
         with inspection_lease(db_info, db_type, wait=0):
             return _api_sql_query_with_lease(db_info, db_type, database, sql, _apply_tunnel, guarded_connection)

@@ -33,6 +33,12 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
           <fieldset><legend>交付物</legend><div id="rc-deliverables" class="rc-checklist"></div></fieldset>
         </div>
         <fieldset><legend>文件格式</legend><label class="inline"><input name="format" type="checkbox" value="xlsx" checked>Excel（多 Sheet）</label><label class="inline"><input name="format" type="checkbox" value="docx">Word</label><label class="inline">Excel 文件组织<select id="rc-layout"><option value="combined">合并为综合工作簿</option><option value="separate">按交付物拆分</option></select></label></fieldset>
+        <div class="rc-actions">
+          <button type="button" id="rc-save-style">保存本类型模板</button>
+          <button type="button" id="rc-use-style">套用模板</button>
+          <button type="button" id="rc-remove-style">移除模板</button>
+          <small>仅在此浏览器保存文件格式、Excel 组织方式和工作表选择。</small>
+        </div>
         <details><summary>Sheet 与修订设置</summary>
           <label>专项事件<select id="rc-event"><option value="">本周期相关事件</option></select></label><button id="rc-add-event" type="button">补充事件资料</button>
           <fieldset><legend>工作表，全部取消时导出完整表组</legend><div id="rc-sheets" class="rc-sheet-list"></div></fieldset>

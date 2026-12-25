@@ -627,6 +627,10 @@ Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
     <div class="kpi acc"><div class="v" id="k-tps">–</div><div class="l">{{ S.k_tps }}</div></div>
     <span id="hist-badge">{{ S.hist_ns }}</span>
   </div>
+  <details id="screen-options" style="position:relative;flex:none">
+    <summary style="cursor:pointer;color:var(--tx2)">{{ '显示指标' if is_zh else 'Metrics' }}</summary>
+    <div style="position:absolute;right:0;top:26px;z-index:100;background:var(--panel);border:1px solid var(--border);padding:12px;border-radius:8px;min-width:150px;line-height:2"></div>
+  </details>
   <select id="dashboard-group" aria-label="{{ '数据源分组' if is_zh else 'Data source group' }}" onchange="setDashboardGroup(this.value)">
     <option value="">{{ '全部分组' if is_zh else 'All groups' }}</option>
   </select>
@@ -2677,6 +2681,33 @@ setInterval(function(){
 }, 1000);
 
 /* 全屏 */
+(function initScreenOptions(){
+  const menu = document.getElementById('screen-options');
+  const key = 'dbpulse.screen.hidden';
+  let hidden = [];
+  try {
+    const saved = JSON.parse(localStorage.getItem(key));
+    if (Array.isArray(saved)) hidden = saved;
+  } catch {}
+  document.querySelectorAll('header .kpi').forEach(card => {
+    const id = card.querySelector('.v').id;
+    const label = document.createElement('label');
+    label.style.display = 'block';
+    const input = document.createElement('input');
+    input.type = 'checkbox';
+    input.checked = !hidden.includes(id);
+    card.style.display = input.checked ? '' : 'none';
+    input.onchange = () => {
+      card.style.display = input.checked ? '' : 'none';
+      hidden = hidden.filter(k => k !== id);
+      if (!input.checked) hidden.push(id);
+      try { localStorage.setItem(key, JSON.stringify(hidden)); } catch {}
+    };
+    label.append(input, ' ' + card.querySelector('.l').textContent);
+    menu.querySelector('div').append(label);
+  });
+  document.addEventListener('click', e => { if (!menu.contains(e.target)) menu.open = false; });
+})();
 function toggleFs(){
   if (document.fullscreenElement) document.exitFullscreen();
   else document.documentElement.requestFullscreen();
@@ -3299,21 +3330,34 @@ var VR = (function(){
       ctag.style.display = ok ? 'block' : 'none';
       if (ok){ ctag.style.left = Math.round(cx) + 'px'; ctag.style.top = Math.round(cy) + 'px'; }
     }
-    var vp = new T.Vector3(), cands = [], i, b;
+    var vp = new T.Vector3(), vp2 = new T.Vector3(), cands = [], bldBoxes = [], i, b;
     for (i = 0; i < buildings.length; i++){
       b = buildings[i];
       vp.set(b.x, b.h + 0.8 + b.curY, b.z).project(camera);
       var sx = (vp.x * 0.5 + 0.5) * W, sy = (-vp.y * 0.5 + 0.5) * H;
+      var inFront = vp.z < 1;
+      // 建筑屏幕主体框：标签避让障碍。斜视下前排楼顶标签会压住后排楼体，
+      // 用底部与左右投影估算每栋楼的屏幕矩形；放置标签时排除自身后避让，
+      // 保证标签尽量落在楼间空地而不是盖住实例（用户反馈 SQL Server 园区标签挡楼）。
+      vp2.set(b.x, b.curY, b.z).project(camera);
+      var by = (-vp2.y * 0.5 + 0.5) * H;
+      vp2.set(b.x - 1.4, b.h * 0.5 + b.curY, b.z).project(camera);
+      var lx = (vp2.x * 0.5 + 0.5) * W;
+      vp2.set(b.x + 1.4, b.h * 0.5 + b.curY, b.z).project(camera);
+      var rx = (vp2.x * 0.5 + 0.5) * W;
+      var bw = Math.max(12, Math.abs(rx - lx));
+      bldBoxes.push({ b:b, x:sx - bw / 2 - 2, y:sy + 4, w:bw + 4,
+                      h:Math.max(2, by - sy - 8) });
       var dx = camera.position.x - b.x, dz = camera.position.z - b.z;
       var dist = Math.sqrt(dx * dx + dz * dz);
       var el = b.label, w = el.offsetWidth || 46 + String(b.node.name || '').length * 7 + 34;
       var h = el.offsetHeight || 22;
       cands.push({ b:b, x:sx, y:sy, w:w, h:h,
-        visible:vp.z < 1 && sx > w / 2 + 10 && sx < W - w / 2 - 10 && sy > 52 && sy < H - 8,
+        visible:inFront && sx > w / 2 + 10 && sx < W - w / 2 - 10 && sy > 52 && sy < H - 8,
         score:(b === hovered ? -1e6 : 0) + (b.node.status && b.node.status !== 'ok' ? -300 : 0) + dist });
     }
     cands.sort(function(a, c){ return a.score - c.score; });
-    var placed = [], shown = 0, SLOTS = [0, -26, -52];
+    var placed = bldBoxes, shown = 0, SLOTS = [0, -26, -52];
     for (i = 0; i < cands.length; i++){
       var c = cands[i], el = c.b.label;
       var hidden = !c.visible || shown >= MAX_LABELS, slot = 0;
@@ -3324,10 +3368,11 @@ var VR = (function(){
           var oy = SLOTS[s];
           var topY = c.y + oy - c.h - 14;
           if (topY < 42) continue;                 // 不压到顶部 HUD
-          var box = { x:c.x - c.w / 2 - 3, y:topY, w:c.w + 6, h:c.h + 20 };
+          var box = { x:c.x - c.w / 2 - 3, y:topY, w:c.w + 6, h:c.h };
           var clash = false;
           for (var p = 0; p < placed.length; p++){
             var o = placed[p];
+            if (o.b === c.b || (o.b && c.b === hovered)) continue;
             if (box.x < o.x + o.w && box.x + box.w > o.x && box.y < o.y + o.h && box.y + box.h > o.y){
               clash = true; break;
             }

@@ -121,6 +121,7 @@ def _query_batch(payload, options):
     """Collect SQL in one connection with bounded output for each query."""
     db_type = str(payload.get('db_type') or '').lower()
     queries = payload.get('queries') or []
+    editor = db_type == 'oracle_jdbc' and payload.get('editor') is True
     out = {}
 
     if payload.get('native_sql'):
@@ -135,13 +136,13 @@ def _query_batch(payload, options):
             return {'q%d' % i: {'rows': [], 'error': err} for i in range(len(queries))}
 
     try:
-        if payload.get('inspection_safe'):
+        if editor or payload.get('inspection_safe'):
             from modules.inspection.sql_safety import guarded_connection
             # Finish the SQL round before the parent process's worker deadline.
             # Keep wrapping inside try: if the guard itself fails, the raw connection
             # still has to be released by the finally below.
             budget = min(max(15, int(payload.get('timeout') or 25)), 60)
-            conn = guarded_connection(conn, db_type, total_timeout=budget)
+            conn = guarded_connection(conn, db_type, total_timeout=budget, metadata_only=not editor)
         for i, sql in enumerate(queries):
             warning_count = len(getattr(conn, 'warnings', []))
             try:
@@ -154,7 +155,26 @@ def _query_batch(payload, options):
                 cur = conn.cursor()
                 drain_risk = False
                 try:
-                    cur.execute(sql)
+                    if editor and payload.get('owner') is not None:
+                        cur.execute(sql, (payload['owner'],))
+                    else:
+                        cur.execute(sql)
+                    if editor:
+                        columns = [str(col[0]) for col in (cur.description or ())]
+                        values = fetch_rows(cur, MAX_QUERY_ROWS + 1, strict=True)
+                        if len(values) > MAX_QUERY_ROWS or getattr(cur, 'truncated', False):
+                            raise ValueError('结果超出编辑器上限')
+                        result = []
+                        size = 0
+                        for record in values:
+                            cells = [value if isinstance(value, (type(None), bool, int, float))
+                                     else str(value) for value in record]
+                            size += len(json.dumps(cells, ensure_ascii=False).encode('utf-8'))
+                            if size > MAX_QUERY_BYTES:
+                                raise ValueError('结果超出编辑器上限')
+                            result.append(cells)
+                        out['q%d' % i] = {'columns': columns, 'rows': result}
+                        continue
                     cols = [str(column[0]).lower() for column in (cur.description or ())]
                     raw = fetch_rows(cur, MAX_QUERY_ROWS + 1, strict=True)
                     if len(raw) > MAX_QUERY_ROWS or getattr(cur, 'truncated', False):

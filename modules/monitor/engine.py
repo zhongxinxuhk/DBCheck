@@ -232,6 +232,7 @@ class MonitorEngine:
         self._executor = RoundExecutor('monitor')
         # 当前慢查询数据: {instance_id: {'data': [...], 'error': str, 'ts': float, 'db_type': str, 'label': str}}
         self._slow_queries = {}
+        self._slow_frames = deque(maxlen=61)
         # 当前连接数据: {instance_id: {'data': [...], 'error': str, 'ts': float, 'total': int, 'max_conn': int, 'db_type': str, 'label': str}}
         self._connections = {}
         # 连接数历史: deque of {ts, instances: [{id, label, total, max_conn, db_type}]}
@@ -314,6 +315,57 @@ class MonitorEngine:
             'data_source_count': len(self._slow_queries),
         }
 
+    @staticmethod
+    def _counter_key(iid, snap, row):
+        return (iid, snap.get('config_updated_at'), snap.get('db_type'),
+                row.get('schema_name'), row.get('user'), row.get('digest'))
+
+    def _remember_slow_counters(self, ts, snapshots):
+        if self._slow_frames and ts - self._slow_frames[-1][0] < 60:
+            return
+        frame = {}
+        for iid, snap in snapshots.items():
+            if not snap.get('cumulative') or snap.get('error'):
+                continue
+            for row in snap.get('data') or ():
+                if not row.get('digest'):
+                    continue
+                key = self._counter_key(iid, snap, row)
+                if key in frame:
+                    frame[key] = None  # ambiguous digest
+                    continue
+                try:
+                    frame[key] = int(row['exec_count']), float(row['total_time_s'])
+                except (KeyError, TypeError, ValueError, OverflowError):
+                    continue
+        self._slow_frames.append((ts, frame))
+
+    def slow_window(self, seconds):
+        with self._lock:
+            snapshots = dict(self._slow_queries)
+            status = self._status_unlocked()
+            frames = list(self._slow_frames)
+        start = time.time() - seconds
+        baseline = next(((ts, frame) for ts, frame in frames if ts >= start), None)
+        result = {}
+        for iid, snap in snapshots.items():
+            rows = []
+            if baseline and snap.get('cumulative') and snap.get('ts', 0) > baseline[0]:
+                for row in snap.get('data') or ():
+                    previous = baseline[1].get(self._counter_key(iid, snap, row))
+                    if not previous:
+                        continue
+                    try:
+                        count = int(row['exec_count']) - previous[0]
+                        total = float(row['total_time_s']) - previous[1]
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        continue
+                    if count > 0 and total >= 0:
+                        rows.append(dict(row, exec_count=count, total_time_s=total,
+                                         avg_time_s=total / count, max_time_s=None))
+            result[iid] = dict(snap, data=rows)
+        return result, status, baseline[0] if baseline else None
+
     def get_page_snapshot(self, *, slow_queries=False):
         with self._lock:
             data = self._slow_queries if slow_queries else self._connections
@@ -366,6 +418,7 @@ class MonitorEngine:
             if not instances:
                 with self._lock:
                     self._slow_queries = {}
+                    self._slow_frames.clear()
                     self._connections = {}
                     self._last_collect_ts = time.time()
                 return
@@ -457,6 +510,8 @@ class MonitorEngine:
             ts = time.time()
             with self._lock:
                 self._slow_queries = new_slow
+                # Minute baselines store counters only, never SQL or credentials.
+                self._remember_slow_counters(ts, new_slow)
                 self._connections = new_conn
                 self._last_collect_ts = ts
                 self._conn_history.append({
@@ -585,6 +640,7 @@ class MonitorEngine:
             rows = [{**row, 'sample_kind': 'running'} for row in rows]
 
         result = {
+            'cumulative': not fallback_used and db_type in ('mysql', 'mariadb', 'pg', 'postgresql', 'ivorysql'),
             'data': rows,
             'error': None,
             'ts': time.time(),

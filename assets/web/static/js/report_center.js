@@ -172,6 +172,43 @@
       $("period").value = choice;
     sheets();
   }
+  function reportStyle(action) {
+    const ids = selectedDeliverables().slice().sort();
+    if (!ids.length) return message("请先选择报告类型和交付物", true);
+    const key = "dbpulse.report.style.v1." + JSON.stringify([$("combination").value, ids]);
+    const formats = [...root.querySelectorAll("input[name=format]")];
+    try {
+      if (action === "remove") {
+        localStorage.removeItem(key);
+        return message("已移除此类型的模板，当前选项保持不变");
+      }
+      if (action === "save") {
+        const selected = formats.filter(i => i.checked).map(i => i.value);
+        if (!selected.length) return message("请至少选择一种文件格式", true);
+        localStorage.setItem(key, JSON.stringify({
+          formats: selected, sheets: checked($("sheets")), layout: $("layout").value,
+        }));
+        return message("已保存当前报告类型和交付物组合的模板");
+      }
+      const value = JSON.parse(localStorage.getItem(key));
+      if (!value) return message("当前报告类型和交付物组合尚未保存模板", true);
+      const boxes = [...$("sheets").querySelectorAll("input")];
+      if (!Array.isArray(value.formats) || !value.formats.length ||
+          !value.formats.every(f => formats.some(i => i.value === f)) ||
+          !Array.isArray(value.sheets) || !value.sheets.every(s => boxes.some(i => i.value === s)) ||
+          ![...$("layout").options].some(i => i.value === value.layout))
+        return message("模板与当前导出选项不兼容，请重新保存", true);
+      formats.forEach(i => { i.checked = value.formats.includes(i.value); });
+      boxes.forEach(i => { i.checked = value.sheets.includes(i.value); });
+      $("layout").value = value.layout;
+      message("已套用模板，数据源与时间范围保持不变");
+    } catch {
+      message("无法访问模板，请检查浏览器存储设置或移除损坏的模板", true);
+    }
+  }
+  for (const action of ["save", "use", "remove"])
+    $(action + "-style").onclick = () => reportStyle(action);
+
   function options() {
     if (!state.cutoffEdited)
       $("cutoff").value = new Date(
