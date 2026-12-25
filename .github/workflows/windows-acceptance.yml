@@ -39,6 +39,6 @@ jobs:
           $env:GITHUB_TOKEN = $env:GH_TOKEN
           python build/release_pipeline.py stage-download --name release-candidate --output release-assets
       - name: Install browser test harness
-        run: python -m pip install playwright
+        run: python -m pip install playwright pyinstaller==6.22.3
       - name: Test extracted application with external traffic blocked
         run: python scripts/verify_windows_live.py release-assets/DBPulse-Windows-x86_64.zip
