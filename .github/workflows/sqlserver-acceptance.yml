@@ -1,0 +1,20 @@
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
+name: SQL Server Windows acceptance
+on:
+  push:
+    branches: ['codex/sqlserver-acceptance-*']
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - name: Check SQL Server and container runtimes
+        run: |
+          Get-Service -Name 'MSSQL*','SQLBrowser' -ErrorAction SilentlyContinue | Format-Table Name,Status
+          docker info --format '{{.OSType}}'
+          Get-CimInstance Win32_Processor | Format-Table VirtualizationFirmwareEnabled,VMMonitorModeExtensions
+          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform | Select-Object State
+          Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Recurse -Filter sqlservr.exe | Select-Object FullName
