@@ -18,3 +18,11 @@ jobs:
           Get-CimInstance Win32_Processor | Format-Table VirtualizationFirmwareEnabled,VMMonitorModeExtensions
           Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform | Select-Object State
           Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Recurse -Filter sqlservr.exe | Select-Object FullName
+      - name: Verify WSL Linux Docker support
+        run: |
+          wsl --version
+          wsl --list --verbose
+          wsl --install -d Ubuntu-24.04 --web-download --no-launch
+          if ($LASTEXITCODE) { throw 'WSL installation failed' }
+          wsl -d Ubuntu-24.04 -u root -- uname -a
+          if ($LASTEXITCODE) { throw 'WSL startup failed' }
