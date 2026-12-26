@@ -17,9 +17,14 @@ from playwright.sync_api import sync_playwright
 
 def login_failures():
     """Only count server-side auth errors. Do not publish raw Docker logs."""
-    result = subprocess.run(['wsl.exe', '-d', 'QA', '-u', 'root', '--', 'docker', 'logs', 'dbpulse'],
+    result = subprocess.run(['wsl.exe', '-d', 'QA', '-u', 'root', '--exec', 'docker', 'exec', 'dbpulse',
+                             'cat', '/var/opt/mssql/log/errorlog'],
                             capture_output=True, check=True, timeout=20)
-    return (result.stdout + result.stderr).count(b'Error: 18456')
+    log = result.stdout.replace(b'\x00', b'')
+    assert b'ready for client connections' in log
+    count = log.count(b'Error: 18456')
+    print('Database 18456 count', count)
+    return count
 
 
 def verify(base, port, password, database, baseline, failures=login_failures):
@@ -54,6 +59,10 @@ def verify(base, port, password, database, baseline, failures=login_failures):
 
             response = with_budget(submit)
             result = response.json()
+            if not result.get('ok'):
+                categories = ('18456', '认证阶段', '解密', 'timeout', 'timed out', '超时',
+                              'refused', 'TCP/IP', 'TLS', 'SSL', 'driver', 'JVM', '网络', '拒绝')
+                print('Connection diagnostics', [k for k in categories if k.lower() in str(result).lower()])
             assert bool(result.get('ok')) == success, (name, response.status)
             if not success:
                 assert all(s not in response.text() for s in (password, 'jdbc:sqlserver:', 'qa_monitor'))
@@ -213,4 +222,14 @@ def run():
 
 
 if __name__ == '__main__':
-    run()
+    if os.getenv('RUNNER_ENVIRONMENT') != 'github-hosted' or os.getenv('RUNNER_OS') != 'Windows':
+        raise SystemExit('Hosted Windows only')
+    # A foreground Linux process keeps the WSL VM and its localhost forwarding active.
+    keepalive = subprocess.Popen(['wsl.exe', '-d', 'QA', '-u', 'root', '--exec',
+                                  'docker', 'wait', 'dbpulse'], stdout=subprocess.DEVNULL)
+    try:
+        run()
+        assert keepalive.poll() is None
+    finally:
+        keepalive.terminate()
+        keepalive.wait(timeout=15)
