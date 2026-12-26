@@ -9,20 +9,43 @@ permissions:
 jobs:
   check:
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 24
     steps:
-      - name: Check SQL Server and container runtimes
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+      - name: Start Docker SQL Server 2022 inside WSL2
+        timeout-minutes: 10
         run: |
-          Get-Service -Name 'MSSQL*','SQLBrowser' -ErrorAction SilentlyContinue | Format-Table Name,Status
-          docker info --format '{{.OSType}}'
-          Get-CimInstance Win32_Processor | Format-Table VirtualizationFirmwareEnabled,VMMonitorModeExtensions
-          Get-WindowsOptionalFeature -Online -FeatureName VirtualMachinePlatform | Select-Object State
-          Get-ChildItem 'C:\Program Files\Microsoft SQL Server' -Recurse -Filter sqlservr.exe | Select-Object FullName
-      - name: Verify WSL Linux Docker support
-        run: |
-          wsl --version
-          wsl --list --verbose
-          wsl --install -d Ubuntu-24.04 --web-download --no-launch
-          if ($LASTEXITCODE) { throw 'WSL installation failed' }
-          wsl -d Ubuntu-24.04 -u root -- uname -a
-          if ($LASTEXITCODE) { throw 'WSL startup failed' }
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Expected disposable hosted VM' }
+          $url = 'https://cloud-images.ubuntu.com/wsl/releases/24.04/current'
+          $name = 'ubuntu-noble-wsl-amd64-wsl.rootfs.tar.gz'
+          curl.exe -fsSL --retry 3 "$url/$name" -o "$env:RUNNER_TEMP\ubuntu.tar.gz"
+          $sum = (curl.exe -fsSL --retry 3 "$url/SHA256SUMS" | Where-Object { $_.EndsWith(" $name") }).Split(' ')[0]
+          if (!$sum -or (Get-FileHash "$env:RUNNER_TEMP\ubuntu.tar.gz").Hash -ne $sum) { throw 'Invalid rootfs' }
+          wsl --import QA "$env:RUNNER_TEMP\qa" "$env:RUNNER_TEMP\ubuntu.tar.gz" --version 2
+          if ($LASTEXITCODE) { throw 'WSL import failed' }
+          $env:QA_SQL = 'Qa!4' + [guid]::NewGuid().ToString('N')
+          Write-Output "::add-mask::$env:QA_SQL"
+          "QA_SQL=$env:QA_SQL" >> $env:GITHUB_ENV
+          $env:WSLENV = 'QA_SQL'
+          @'
+          set -eu
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get -qq update
+          apt-get -qq install -y --no-install-recommends docker.io >/tmp/install.log
+          docker info >/dev/null 2>&1 || (nohup dockerd >/tmp/dockerd.log 2>&1 </dev/null &)
+          for i in {1..30}; do docker info >/dev/null 2>&1 && break; sleep 1; done
+          export MSSQL_SA_PASSWORD="$QA_SQL"
+          docker run --name dbpulse -d -e ACCEPT_EULA=Y -e MSSQL_PID=Developer -e MSSQL_SA_PASSWORD -p 127.0.0.1:51433:1433 mcr.microsoft.com/mssql/server:2022-latest
+          for i in {1..60}; do
+            if docker logs dbpulse 2>&1 | grep -q 'ready for client connections'; then echo 'Docker SQL Server ready'; exit 0; fi
+            sleep 2
+          done
+          exit 1
+          '@ -replace "`r","" | wsl -d QA -u root -- bash
+          if ($LASTEXITCODE) { throw 'Docker database failed' }
+          if (!(Test-NetConnection 127.0.0.1 -Port 51433 -InformationLevel Quiet)) { throw 'Loopback unavailable' }
