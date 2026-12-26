@@ -195,26 +195,24 @@ def _looks_like_encrypted_pwd(value: str) -> bool:
     return _is_fernet_token(value)
 
 
+class StoredPasswordError(ValueError):
+    """A nonempty saved password could not be read. Never send a substitute."""
+
+
+def _saved_password(value):
+    if not value:
+        return ''
+    try:
+        plain = _decrypt_pwd(value, create_key=False)
+    except ValueError:
+        plain = ''
+    if not plain:
+        raise StoredPasswordError('原密码解密失败，请恢复原密钥或编辑数据源重新输入密码')
+    return plain
+
+
 def _decrypt_pwd(encrypted: str, *, create_key: bool = True) -> str:
-    """解密数据源密码。
-
-    语义约定（重要）：
-      - 空值：原样返回；
-      - cryptography 不可用：原样返回（无法解密，维持旧行为）；
-      - 输入不是密文形态（例如历史明文密码）：原样返回；
-      - 输入是密文但解密失败（``.db_key`` 变更 / 损坏）：返回 ``''``。
-
-    最后一条是本函数与旧实现的关键差异。旧实现在解密失败时返回原密文，
-    调用方无法区分"明文"与"密文"，导致密文被回填到表单并直接用于数据库
-    认证（表现为 password authentication failed）。返回空字符串可以让上层
-    明确感知"没有拿到明文"。
-
-    Args:
-        encrypted: 数据库中存储的密码字段值。
-
-    Returns:
-        str: 解密后的明文；解密失败时为 ``''``。
-    """
+    """仅解密已识别的现行及历史密文。拒绝明文，无法解密时返回空串。"""
     if not encrypted:
         return encrypted
     f = _get_fernet(create=create_key)
@@ -1092,7 +1090,10 @@ class InstanceManager:
             return {'ok': False, 'message': str(error)}
 
     def _test_connection(self, inst, instance_id):
-        password = _decrypt_pwd(inst.password)
+        try:
+            password = _saved_password(inst.password)
+        except StoredPasswordError as exc:
+            return {'ok': False, 'message': str(exc)}
         db_type = inst.db_type.lower()
 
         # SSH 隧道：数据源列表「测试」按钮落到本函数，此前完全按 host/port
@@ -1462,22 +1463,28 @@ class InstanceManager:
             d['password'] = '********'
         return d
 
-    def get_instance_decrypted(self, instance_id: str) -> Optional[Dict]:
+    def get_instance_decrypted(self, instance_id: str, *, for_edit=False) -> Optional[Dict]:
         """获取单个实例，密码解密（供巡检使用）"""
         self._ensure_instances_fresh()
         inst = self._instances.get(instance_id)
         if not inst:
             return None
-        return self._decrypt_instance(inst)
+        return self._decrypt_instance(inst, for_edit=for_edit)
 
     @staticmethod
-    def _decrypt_instance(inst):
+    def _decrypt_instance(inst, *, for_edit=False):
         if isinstance(inst, dict):
             d = inst.copy()
         else:
             d = inst.to_dict()
         if d.get('password'):
-            d['password'] = _decrypt_pwd(d['password'])
+            try:
+                d['password'] = _saved_password(d['password'])
+            except StoredPasswordError:
+                if not for_edit:
+                    raise
+                d['password'] = ''
+                d['_password_unreadable'] = True
         if d.get('ssh_password'):
             d['ssh_password'] = _decrypt_pwd(d['ssh_password'])
         if d.get('ssh_key_password'):
@@ -1499,15 +1506,21 @@ class InstanceManager:
         ``ORA-01005: null password given`` / ``password authentication failed``
         等认证错误（密文被当成密码提交）。
 
-        解密失败（``.db_key`` 变更 / 密文损坏）的实例，其密码字段为 ``''``
-        （见 ``_decrypt_pwd`` 的语义约定），调用方可据此判断需要用户重新录入。
+        未能解密的实例不进入后台连接队列。保留原记录，供编辑时恢复。
 
         Returns:
             List[Dict]: 实例字典列表，密码字段为明文。
         """
         self._ensure_instances_fresh()
         instances = list(self._instances.values())
-        return [self._decrypt_instance(inst) for inst in instances]
+        ready = []
+        for inst in instances:
+            try:
+                ready.append(self._decrypt_instance(inst))
+            except StoredPasswordError:
+                # Keep unrelated instances available. Never log credentials.
+                continue
+        return ready
 
     def get_instances_by_group(self, group: str) -> List[DatabaseInstance]:
         """按分组获取实例"""

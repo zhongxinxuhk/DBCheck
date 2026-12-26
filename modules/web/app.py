@@ -3790,7 +3790,11 @@ def api_start_inspection():
 
             if not visible_to(g.security_principal, get_owner('instance', datasource_id)):
                 return jsonify(ok=False, msg='无权访问此数据源'), 403
-            source = get_instance_manager().get_instance_decrypted(datasource_id)
+            from modules.pro.instance_manager import StoredPasswordError
+            try:
+                source = get_instance_manager().get_instance_decrypted(datasource_id)
+            except StoredPasswordError as exc:
+                return jsonify(ok=False, msg=str(exc)), 400
             if not source:
                 return jsonify(ok=False, msg='数据源不存在')
             if not source.get('enabled', True):
@@ -6543,32 +6547,16 @@ def api_pro_datasource_decrypt(instance_id):
     """
     try:
         from modules.pro import get_instance_manager
-        from modules.pro.instance_manager import _looks_like_encrypted_pwd
         from modules.access import principal_from_session, assert_visible
         im = get_instance_manager()
         user = principal_from_session()
         ok, err = assert_visible(user, 'instance', instance_id)
         if not ok:
             return jsonify({'ok': False, **err}), 403
-        inst = im.get_instance_decrypted(instance_id)
+        inst = im.get_instance_decrypted(instance_id, for_edit=True)
         if not inst:
             return jsonify({'ok': False, 'error': '数据源不存在'})
-        # 检查密码是否成功解密：对比"解密前的原始值"与"解密后的值"。
-        # 只有当原始值确实是密文形态、且解密结果非空且不再是密文时，
-        # 才算解密成功。.db_key 变更导致解密失败时 _decrypt_pwd 返回 ''，
-        # 此处会判定为 false，前端据此清空密码框并提示重新输入，
-        # 避免把密文当明文回填并送去数据库认证。
-        raw = im.get_instance(instance_id, mask_password=False) or {}
-        raw_pwd = raw.get('password') or ''
-        pwd = inst.get('password') or ''
-        if _looks_like_encrypted_pwd(raw_pwd):
-            password_decrypted = bool(pwd) and not _looks_like_encrypted_pwd(pwd)
-        else:
-            # 原始值本就不是密文（明文旧数据 / 未设置密码），无需解密
-            password_decrypted = True
-        if not password_decrypted:
-            # 解密失败：绝不把密文回传给前端
-            inst['password'] = ''
+        password_decrypted = not inst.pop('_password_unreadable', False)
         return jsonify({
             'ok': True,
             'datasource': inst,
@@ -6779,7 +6767,11 @@ def api_pro_datasource_test(instance_id):
         ok, err = assert_visible(user, 'instance', instance_id)
         if not ok:
             return jsonify({'ok': False, **err}), 403
-        data = im.get_instance_decrypted(instance_id)
+        from modules.pro.instance_manager import StoredPasswordError
+        try:
+            data = im.get_instance_decrypted(instance_id)
+        except StoredPasswordError as exc:
+            return jsonify(ok=False, error=str(exc), message=str(exc), msg=str(exc))
         if data is None:
             return jsonify(ok=False, error='数据源不存在'), 404
         return jsonify(_conn_test_with_timeout(data['db_type'], data, 'pro'))

@@ -310,3 +310,39 @@ def test_source_revision_commits_and_rolls_back_with_source(isolated_paths):
 
     assert reader.get_instance_decrypted(source_id)['name'] == 'committed'
     assert not (isolated_paths / 'pro_data' / 'instances.db.rev').exists()
+
+
+@pytest.mark.parametrize("kind", ["sqlserver", "sqlserver_jdbc"])
+@pytest.mark.parametrize("storage", ["current", "legacy", "wrong_key", "damaged", "empty"])
+def test_sqlserver_saved_password_lifecycle(isolated_paths, kind, storage):
+    import base64
+    from cryptography.fernet import Fernet
+
+    manager = InstanceManager(str(isolated_paths / "pro_data"))
+    for iid in ("test", "other"):
+        assert manager.add_instance(DatabaseInstance(
+            id=iid, name=iid, db_type=kind, host="db.example", port=1433,
+            user="fixture", password="p;@+%"))["ok"]
+    with sqlite3.connect(manager.instances_db) as db:
+        stored = db.execute("SELECT password FROM instances WHERE id='test'").fetchone()[0]
+        value = {
+            "current": stored,
+            "legacy": base64.b64decode(stored).decode(),
+            "wrong_key": Fernet(Fernet.generate_key()).encrypt(b"fixture").decode(),
+            "damaged": "Z0FBQUF-malformed",
+            "empty": "",
+        }[storage]
+        db.execute("UPDATE instances SET password=? WHERE id='test'", (value,))
+    assert manager.update_instance("test", {"name": "edited", "password": ""})["ok"]
+    assert manager.get_instance("test", mask_password=False)["password"] == value
+    if storage in ("wrong_key", "damaged"):
+        with pytest.raises(ValueError, match="密码解密失败"):
+            manager.get_instance_decrypted("test")
+        form = manager.get_instance_decrypted("test", for_edit=True)
+        assert not form["password"] and form["_password_unreadable"]
+        assert [x["id"] for x in manager.get_all_instances_decrypted()] == ["other"]
+        assert manager.update_instance("test", {"password": "replacement"})["ok"]
+        assert manager.get_instance_decrypted("test")["password"] == "replacement"
+    else:
+        expected = "" if storage == "empty" else "p;@+%"
+        assert manager.get_instance_decrypted("test")["password"] == expected
