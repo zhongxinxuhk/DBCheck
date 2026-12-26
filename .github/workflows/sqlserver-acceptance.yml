@@ -5,18 +5,54 @@ on:
   push:
     branches: ['codex/sqlserver-acceptance-*']
 permissions:
-  contents: read
+  actions: read
+  contents: write # Read the private draft transport used by portable-release.
 jobs:
   check:
     runs-on: windows-2025
     timeout-minutes: 24
+    strategy:
+      fail-fast: false
+      matrix:
+        candidate: [original, current]
+    env:
+      PYTHONUTF8: '1'
+      PYTHONUNBUFFERED: '1'
     steps:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-python@v7.1.0
         with:
           python-version: '3.12'
+      - name: Restore verified Windows candidate
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CANDIDATE: ${{ matrix.candidate }}
+        run: |
+          if ($env:CANDIDATE -eq 'original') {
+            $run = gh run view 51818138268 --json databaseId,headSha,conclusion | ConvertFrom-Json
+          } else {
+            $run = (gh run list --workflow portable-release.yml --branch "$env:GITHUB_REF_NAME" --limit 1 --json databaseId,headSha,conclusion | ConvertFrom-Json)[0]
+            git merge-base --is-ancestor $run.headSha HEAD
+            if ($LASTEXITCODE) { throw 'Candidate is not from this branch' }
+            git diff --exit-code --name-only $run.headSha HEAD -- . ':!scripts/verify_sqlserver_live.py' ':!.github/workflows/sqlserver-acceptance.yml'
+            if ($LASTEXITCODE) { throw 'Candidate is stale' }
+          }
+          if (!$run -or $run.conclusion -ne 'success') { throw 'Build must pass first' }
+          $env:GITHUB_RUN_ID = [string]$run.databaseId
+          $env:GITHUB_SHA = $run.headSha
+          $env:GITHUB_TOKEN = $env:GH_TOKEN
+          python build/release_pipeline.py stage-download --name release-candidate --output release-assets
+          if ($LASTEXITCODE) { throw 'Candidate restore failed' }
+          $zip = 'release-assets/DBPulse-Windows-x86_64.zip'
+          $hash = (Get-FileHash $zip).Hash
+          $manifest = Get-Content -Raw release-assets/release-manifest.json | ConvertFrom-Json
+          if ($manifest.source_commit -ne $run.headSha -or $manifest.assets[0].sha256 -ne $hash) { throw 'Wrong binary' }
+          if ($env:CANDIDATE -eq 'original' -and $hash -ne '995ef172a07ce638772e62322dd59467e38ce77cc37039a99928e9ec9c442629') { throw 'Original ZIP mismatch' }
+          "BUILD_RUN=$env:GITHUB_RUN_ID" >> $env:GITHUB_ENV
+          Write-Output "Verified ZIP $hash"
       - name: Start Docker SQL Server 2022 inside WSL2
         timeout-minutes: 10
         run: |
@@ -49,3 +85,18 @@ jobs:
           '@ -replace "`r","" | wsl -d QA -u root -- bash
           if ($LASTEXITCODE) { throw 'Docker database failed' }
           if (!(Test-NetConnection 127.0.0.1 -Port 51433 -InformationLevel Quiet)) { throw 'Loopback unavailable' }
+      - name: Provision the dedicated test login
+        run: |
+          $env:QA_LOGIN = 'Qa!2;@#%+' + [guid]::NewGuid().ToString('N')
+          Write-Output "::add-mask::$env:QA_LOGIN"
+          "QA_LOGIN=$env:QA_LOGIN" >> $env:GITHUB_ENV
+          "CREATE LOGIN qa_monitor WITH PASSWORD='$env:QA_LOGIN'; GRANT VIEW SERVER PERFORMANCE STATE TO qa_monitor;" |
+            wsl -d QA -u root -- docker exec -i dbpulse sh -c 'SQLCMDPASSWORD=$MSSQL_SA_PASSWORD /opt/mssql-tools18/bin/sqlcmd -S localhost -U sa -C -b -l 15'
+          if ($LASTEXITCODE) { throw 'Fixture setup failed' }
+      - name: Test both entry points using the extracted Windows program
+        run: |
+          python -m pip install playwright cryptography
+          python scripts/verify_sqlserver_live.py release-assets/DBPulse-Windows-x86_64.zip
+      - name: Stop disposable database
+        if: always()
+        run: wsl --terminate QA
