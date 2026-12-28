@@ -89,6 +89,20 @@ def verify(page, password):
         assert data['ok'], action
         print(action, 'passed')
     iid = data['instance_id']
+    # A previous save must only close its own dialog after the success message.
+    page.evaluate('showAddDatasourceModal()')
+    page.select_option('#ds-db-type', 'mysql')
+    page.locator('details:has(#ds-url) summary').click()
+    page.fill('#ds-url', 'mysql://localhost')
+    assert page.evaluate('applyDatasourceUrl()')
+    page.select_option('#ds-db-type', 'oracle_jdbc')
+    page.evaluate('''() => {
+        document.querySelector('#ds-jdbc-url').value = 'jdbc:oracle:thin:@//localhost:1521/demo';
+    }''')
+    assert page.evaluate('prepareDatasourceForm()')
+    page.wait_for_timeout(1000)  # Cross the 800 ms delayed close of the previous dialog.
+    assert page.input_value('#ds-db-type') == 'oracle_jdbc'
+    page.locator('#datasource-modal-backdrop').evaluate('(dialog) => dialog.remove()')
     task = post('/api/start_inspection', datasource_id=iid, inspection_timeout=120,
                 inspector_name='Windows QA')['task_id']
 

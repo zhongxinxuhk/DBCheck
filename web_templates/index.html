@@ -7642,6 +7642,7 @@ function formatBytes(bytes) {
           dbType + '://user@host:' + document.getElementById('ds-port').value + '/';
         if (typeChanged) {
           urlInput.value = '';
+          delete urlInput.dataset.applied;
           document.getElementById('ds-jdbc-url').value = '';
         }
         const userEl = document.getElementById('ds-user');
@@ -7998,7 +7999,7 @@ function formatBytes(bytes) {
             msgEl.style.color = 'var(--accent)';
             msgEl.textContent = '✅ ' + (editId ? i18n('webui.ds_update_success') + '！' : i18n('webui.ds_save_success') + '！');
             setTimeout(() => {
-              document.getElementById('datasource-modal-backdrop')?.remove();
+              msgEl.closest('#datasource-modal-backdrop')?.remove();
               loadDataSources();
             }, 800);
           } else {
