@@ -186,7 +186,15 @@ def validate_binary(path, platform):
         raise ValueError("Executable format/architecture mismatch for " + platform)
 
 
+def verify_pillow_components(directory):
+    """Reject the optional native ImageMath extension (GHSA-rr9w-vmjp-9cg9)."""
+    for file in directory.rglob("*"):
+        if file.name.lower().split(".")[0] in {"_imagingmath", "imagemath"} and file.is_file():
+            raise ValueError(f"Unexpected Pillow ImageMath component: {file.name}")
+
+
 def verify_bundled_runtime(destination, platform):
+    verify_pillow_components(destination / "bin" / platform)
     java = destination / "runtime" / platform / "jre"
     internal = destination / "bin" / platform / "_internal"
     if platform.startswith("windows-"):

@@ -113,7 +113,8 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=['pyodbc','dmPython','gbase8sdb','cx_Oracle'] if portable_build else [],
+    # GHSA-rr9w-vmjp-9cg9: image arithmetic is not used by the client.
+    excludes=['PIL.ImageMath','PIL._imagingmath','pyodbc','dmPython','gbase8sdb','cx_Oracle'] if portable_build else [],
     noarchive=False,
     cipher=block_cipher,
 )

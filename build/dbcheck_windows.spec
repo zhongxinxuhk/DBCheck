@@ -198,7 +198,8 @@ a = Analysis(
         os.path.join(PROJECT_DIR, 'build', 'runtime-hook-wine.py'),
         os.path.join(PROJECT_DIR, 'build', 'runtime-hook-dmpython.py'),
     ],
-    excludes=['gbase8sdb','cx_Oracle'] if portable_build else [],
+    # GHSA-rr9w-vmjp-9cg9: image arithmetic is not used by the client.
+    excludes=['PIL.ImageMath','PIL._imagingmath','gbase8sdb','cx_Oracle'] if portable_build else [],
     noarchive=False,
     cipher=block_cipher,
 )
@@ -232,7 +233,7 @@ gui_analysis = Analysis(
         'modules.system_info.license', 'modules.core.paths',
         'modules.desktop.offline_update', 'modules.desktop.online_update',
     ],
-    hookspath=[], hooksconfig={}, runtime_hooks=[os.path.join(PROJECT_DIR, 'build', 'runtime-hook-wine.py')], excludes=[], noarchive=False,
+    hookspath=[], hooksconfig={}, runtime_hooks=[os.path.join(PROJECT_DIR, 'build', 'runtime-hook-wine.py')], excludes=['PIL.ImageMath', 'PIL._imagingmath'], noarchive=False,
 )
 gui_pyz = PYZ(gui_analysis.pure)
 gui = EXE(gui_pyz, gui_analysis.scripts, [], exclude_binaries=True,

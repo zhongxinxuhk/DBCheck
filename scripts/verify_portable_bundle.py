@@ -60,6 +60,19 @@ class PortableChecks(unittest.TestCase):
         db.execute('INSERT INTO account VALUES(1,?)',(secret,));db.commit();db.close()
         return old,key
 
+    def test_image_math_extension_is_not_distributed(self):
+        builder = load_file('portable_image_check', ROOT / 'build/portable_bundle.py')
+        pil = self.bundle / '_internal' / 'PIL'
+        pil.mkdir(parents=True)
+        (pil / '_imaging.cp312-win_amd64.pyd').touch()
+        builder.verify_pillow_components(self.bundle)
+        for name in ('_imagingmath.cp312-win_amd64.pyd', '_imagingmath.cpython-312-darwin.so', 'ImageMath.py'):
+            with self.subTest(name=name):
+                (pil / name).touch()
+                with self.assertRaisesRegex(ValueError, 'ImageMath'):
+                    builder.verify_pillow_components(self.bundle)
+                (pil / name).unlink()
+
     def test_frozen_nested_binary_discovers_shared_root(self):
         (self.bundle/'dbpulse-portable.json').write_text('{}')
         executable=self.bundle/'bin/windows-x86_64/dbcheck.exe';executable.parent.mkdir(parents=True);executable.write_bytes(b'MZ')
