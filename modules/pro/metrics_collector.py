@@ -408,6 +408,8 @@ class MetricsCollector:
 
     @staticmethod
     def _jdbc_metrics_driver(inst, db_type):
+        if db_type == 'dm':
+            return monitor_jdbc_driver(inst, 'dm')
         if db_type in SQLSERVER_TYPES:
             return monitor_jdbc_driver(inst, 'sqlserver')
         if db_type in POSTGRESQL_TYPES:
