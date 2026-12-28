@@ -90,18 +90,6 @@ def saveDoc(context, ofile, ifile, inspector_name, **kwargs):
     return CompatWrapper(context, ofile, inspector, inspector_name)
 
 
-# 达梦驱动
-try:
-    import dmPython as dm_driver
-    DM_DRIVER = 'dmPython'
-except ImportError:
-    print(_t("dm8_driver_missing"))
-    print("  pip install dmpython")
-    print("  " + _t("dm8_driver_path_note"))
-    dm_driver = None
-    DM_DRIVER = None
-
-
 # ── JDBC 支持（优先 JDBC，回退 dmPython）────────────────────────────
 # 与「测试连接」(/api/test_db、/api/pro/datasources/test-connection) 策略一致：
 # 优先用 drivers/dm8/DmJdbcDriver*.jar 走纯 Java JDBC，规避 -70089。
@@ -234,13 +222,13 @@ class DmInspector(BaseInspectionEngine):
         jdbc_error = (_meta or {}).get('error') or ''
         if not self._can_retry_with_native_driver(jdbc_error):
             return False, jdbc_error
-        print("达梦 JDBC 连接失败，回退 dmPython:", jdbc_error)
+        try:
+            import dmPython as dm_driver
+        except (ImportError, OSError):
+            return False, f"达梦 JDBC 不可用（{jdbc_error}），原生 dmPython 或 DPI 未就绪。请检查 Java 和 drivers/dm 下的 JDBC 驱动。"
 
         # ── 回退 dmPython ──────────────────────────────────────────
         try:
-            if dm_driver is None:
-                return False, "达梦数据库驱动未安装，请执行: pip install dmpython（或将 JDBC 驱动放入 drivers/dm8/）"
-
             # 正确写法：server='host:port'（参考 instance_manager.py 第 448-449 行）
             dsn = '%s:%d' % (self.host, int(self.port))
             self.conn = dm_driver.connect(

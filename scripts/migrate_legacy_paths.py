@@ -20,6 +20,10 @@
     python scripts/migrate_legacy_paths.py --dry-run  # 仅打印计划，不移动
 """
 
+# SPDX-License-Identifier: Apache-2.0
+# Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
+# Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
+
 import argparse
 import json
 import os
@@ -240,7 +244,7 @@ def run(dry_run: bool = False) -> None:
         print(
             f"[dry-run] 预览完成：共 {planned} 项将迁移（未实际移动任何文件）"
         )
-    else:
+    elif moved:
         print(f"[migration] 迁移完成：本次移动 {moved} 项")
 
 
