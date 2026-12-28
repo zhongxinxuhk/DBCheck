@@ -39,7 +39,8 @@ oracledb==26.1.0
 packaging==26.3
 pandas==3.0.6
 paramiko==5.1.0
-pillow==13.0.0
+--find-links ./build/portable/pillow
+pillow==13.1.0.dev0
 pluggy==1.7.0
 psutil==7.2.2
 psycopg2-binary==2.9.13

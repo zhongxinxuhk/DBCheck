@@ -18,7 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from modules.core.portable import platform_key
-from portable_bundle import PLATFORMS, download_verified, verify_jdbc_drivers
+from portable_bundle import PLATFORMS, download_verified, verified_pillow_wheel, verify_jdbc_drivers
 
 
 def native(args):
@@ -41,7 +41,13 @@ def native(args):
             else "requirements-lock.txt"
         )
     )
+    wheel = verified_pillow_wheel(platform)
     if not args.skip_install:
+        # A different nightly can have the same version. Install only the verified file.
+        subprocess.run(
+            [sys.executable, "-m", "pip", "install", "--no-deps", "--no-index",
+             "--force-reinstall", str(wheel)], check=True,
+        )
         command = [
             sys.executable,
             "-m",
@@ -53,7 +59,11 @@ def native(args):
         ]
         if args.wheels:
             command += ["--no-index", "--find-links", str(args.wheels.resolve())]
-        subprocess.run(command, check=True)
+        subprocess.run(command, cwd=ROOT, check=True)
+    from importlib.metadata import distribution
+    origin = json.loads(distribution("pillow").read_text("direct_url.json") or "{}")
+    if origin.get("archive_info", {}).get("hashes", {}).get("sha256") != hashlib.sha256(wheel.read_bytes()).hexdigest():
+        raise ValueError("Installed Pillow does not match the verified upstream wheel")
     required_modules = [
         "flask",
         "gevent",
