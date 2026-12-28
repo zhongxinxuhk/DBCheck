@@ -186,6 +186,19 @@ def validate_binary(path, platform):
         raise ValueError("Executable format/architecture mismatch for " + platform)
 
 
+PILLOW_DIR = ROOT / "build/portable/pillow"
+
+
+def verified_pillow_wheel(platform):
+    """Pin the patched upstream build, including its digest (nightly versions repeat)."""
+    manifest = json.loads((PILLOW_DIR / "manifest.json").read_text(encoding="utf-8"))
+    entry = manifest["platforms"][platform]
+    wheel = PILLOW_DIR / entry["file"]
+    if wheel.parent != PILLOW_DIR or not wheel.is_file() or digest(wheel) != entry["sha256"]:
+        raise ValueError(f"Missing or modified Pillow wheel for {platform}")
+    return wheel
+
+
 def verify_pillow_components(directory):
     """Reject the optional native ImageMath extension (GHSA-rr9w-vmjp-9cg9)."""
     for file in directory.rglob("*"):
@@ -287,6 +300,10 @@ def stage_resources(destination, required_platforms=None):
         "LICENSE", "NOTICE", "LICENSE-PolyForm-Noncommercial-1.0.0", "LICENSE-COMMERCIAL.md",
     ):
         shutil.copy2(ROOT / name, destination / name)
+    for platform in required_platforms:
+        with zipfile.ZipFile(verified_pillow_wheel(platform)) as wheel:
+            [license_file] = [name for name in wheel.namelist() if name.endswith(".dist-info/licenses/LICENSE")]
+            (destination / f"LICENSE-Pillow-{platform}.txt").write_bytes(wheel.read(license_file))
     if any(platform.startswith("linux-") for platform in required_platforms):
         shutil.copy2(ROOT / "build/portable/start.sh", destination / "start.sh")
         (destination / "start.sh").chmod(0o755)

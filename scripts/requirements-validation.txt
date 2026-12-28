@@ -28,4 +28,6 @@ croniter==7.0.0
 APScheduler==3.11.3
 
 pypdf==7.2.0
+--find-links ./build/portable/pillow
+pillow==13.1.0.dev0
 reportlab==5.1.0

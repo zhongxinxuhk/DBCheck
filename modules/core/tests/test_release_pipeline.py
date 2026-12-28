@@ -743,3 +743,26 @@ def test_linux_package_ships_dameng_native_driver():
     assert 'dmpython==' in lock and 'sys_platform == "linux"' in lock
     package_check = (ROOT / 'modules' / 'core' / 'package_check.py').read_text(encoding='utf-8')
     assert 'startswith("linux")' in package_check
+
+
+def test_pillow_locks_and_artifacts_match_upstream_build(tmp_path):
+    manifest = json.loads((bundle.PILLOW_DIR / 'manifest.json').read_text())
+    assert set(manifest['platforms']) == set(bundle.PLATFORMS)
+    for lock in ('build/portable/requirements-lock.txt', 'build/portable/requirements-macos-x86_64.txt',
+                 'scripts/requirements-validation.txt'):
+        lines = (ROOT / lock).read_text().splitlines()
+        assert 'pillow==' + manifest['version'] in lines
+        assert '--find-links ./build/portable/pillow' in lines
+    for platform in bundle.PLATFORMS:
+        path = bundle.verified_pillow_wheel(platform)
+        assert path.name.startswith(f"pillow-{manifest['version']}-cp312-cp312-")
+        with zipfile.ZipFile(path) as wheel:
+            assert wheel.testzip() is None
+            assert any(name.endswith('.dist-info/licenses/LICENSE') for name in wheel.namelist())
+    (tmp_path / 'manifest.json').write_text(json.dumps(manifest))
+    with patch.object(bundle, 'PILLOW_DIR', tmp_path):
+        for missing in (True, False):
+            if not missing:
+                (tmp_path / path.name).write_bytes(b'changed')
+            with pytest.raises(ValueError, match='Missing or modified Pillow'):
+                bundle.verified_pillow_wheel(platform)

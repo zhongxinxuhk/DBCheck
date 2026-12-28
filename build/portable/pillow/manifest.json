@@ -1,0 +1,38 @@
+{
+  "commit": "83ce0fe3c6169cf12a3571c84960f2cf5129e8b0",
+  "fix": "f1d7ae17507a9131ee5f7599dd045a6ef4d40e08",
+  "platforms": {
+    "linux-arm64": {
+      "archive": "sha256:c72072c545cc412b28817269fc71c16e8eea7b4a6d9ff0c3fb9c63d4c1141602",
+      "artifact": "17949210325",
+      "file": "pillow-13.1.0.dev0-cp312-cp312-manylinux_2_27_aarch64.manylinux_2_28_aarch64.whl",
+      "sha256": "395ef5f71715d7b15fd5e91e5e995bf80a6f373646001be3e643b3a6dab81dee"
+    },
+    "linux-x86_64": {
+      "archive": "sha256:43643efa5732342cc3387b82391e7e2c3f0e3080e882e263903a91f20895250a",
+      "artifact": "17948644386",
+      "file": "pillow-13.1.0.dev0-cp312-cp312-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+      "sha256": "560a7be1e1edaa670203c22e0481881cb1f0260c49e166b5b6e146a920af9fdc"
+    },
+    "macos-arm64": {
+      "archive": "sha256:f7752f241ebab20daf2e1d31c90b23896385b761b7fe9e2239ea55242ded1c84",
+      "artifact": "17951491935",
+      "file": "pillow-13.1.0.dev0-cp312-cp312-macosx_11_0_arm64.whl",
+      "sha256": "cfdf0e80eb8c4094ca825d3bc4bd3b88bd3c52f071d788ac36629307e05154ca"
+    },
+    "macos-x86_64": {
+      "archive": "sha256:c1e6ffaab46dbd5ca3fd3e5b9a88fd0075c18e3ba21a58ce9d8194842985efbc",
+      "artifact": "17949104774",
+      "file": "pillow-13.1.0.dev0-cp312-cp312-macosx_10_13_x86_64.whl",
+      "sha256": "d4d12222399f470ddbbbd42da13fedc8f80e6bc830fb0cfc3ef5d897026fa3a1"
+    },
+    "windows-x86_64": {
+      "archive": "sha256:2e418f94a1ad3d318da59e5171d531361164daf9dae1744c039ee7b15309abc0",
+      "artifact": "17949218733",
+      "file": "pillow-13.1.0.dev0-cp312-cp312-win_amd64.whl",
+      "sha256": "39788ff0c6ad00a1ea8a16461a3e75d8d3631fcf63124b18ebdf3e776da76bba"
+    }
+  },
+  "source": "https://github.com/python-pillow/Pillow/actions/runs/52039858116",
+  "version": "13.1.0.dev0"
+}

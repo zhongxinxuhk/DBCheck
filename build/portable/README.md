@@ -138,3 +138,13 @@ python build/release_pipeline.py notes --version v1.0.2 --sha HEAD \
 ```
 
 正式发布时生成 `release-assets/release-notes.md`，同一正文用于 GitHub Release 和工作流运行摘要。发布说明在创建标签或上传资产之前生成，生成失败时可先排查并重试。
+
+### Pillow 安全补丁与离线安装
+
+Pillow 13.0.0 的 ImageMath 受 GHSA-rr9w-vmjp-9cg9 影响。暂用
+[上游官方构建 52039858116](https://github.com/python-pillow/Pillow/actions/runs/52039858116)
+中的 CPython 3.12 安装包。该预发布构建包含
+[上游修复](https://github.com/python-pillow/Pillow/commit/f1d7ae17507a9131ee5f7599dd045a6ef4d40e08)。
+在仓库根目录执行安装命令。五个平台的文件、SHA-256、来源提交与构建产物编号记录在
+`build/portable/pillow/manifest.json`。构建只接受与清单一致的文件。每个 wheel 内均保留第三方许可。
+正式修复版可用后，同步更换三份依赖清单、平台安装包与来源清单，并重新执行报告和离线打包测试。
