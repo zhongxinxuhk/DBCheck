@@ -2,8 +2,8 @@
 
 ## v1.0.36 (2026-12-28)
 
-本次为同版本安全重发。已安装首版 v1.0.36 的用户请先备份程序目录和数据，再手动下载新版 ZIP，核对 SHA-256 后在客户端选择离线更新。
-本次更新独立 React 前端的 domutils 和 KaTeX、macOS 构建依赖 pypdf，并禁止打包应用未使用的 Pillow ImageMath 组件。Pillow 13.0.0 依赖本身仍待上游发布修复版本。
+本次为同版本安全重发。已安装此前任一版 v1.0.36 的用户请先备份程序目录和数据，再手动下载新版 ZIP，核对 SHA-256 后在客户端选择离线更新。
+本次更新独立 React 前端的 domutils 和 KaTeX、macOS 构建依赖 pypdf，并禁止打包应用未使用的 Pillow ImageMath 组件。构建环境使用含 ImageMath 修复的 [Pillow 13.1.0.dev0 官方预发布包](https://github.com/python-pillow/Pillow/actions/runs/52039858116)，按平台校验 SHA-256。独立前端要求 npm 8.3.0 或以上版本以支持依赖覆盖。
 
 ### 新增功能
 

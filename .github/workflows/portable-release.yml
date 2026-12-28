@@ -77,9 +77,33 @@ jobs:
             --component '.portable-build/native/${{ matrix.platform }}/${{ matrix.collect }}' \
             --runtime "$JAVA_ARCHIVE" --receipt '.portable-build/downloads/${{ matrix.platform }}-java.json'
           cp '.portable-build/downloads/${{ matrix.platform }}-java.json' '.portable-build/staged/DBPulse-Portable/runtime/${{ matrix.platform }}/receipt.json'
-      - name: Verify Windows runtime and application
-        shell: bash
-        run: python build/release_pipeline.py check-component --bundle .portable-build/staged/DBPulse-Portable --platform '${{ matrix.platform }}' --output '.portable-build/staged/DBPulse-Portable/verification/${{ matrix.platform }}.json'
+      - name: Verify Windows runtime and application offline
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $python = (Get-Command python.exe).Source
+          $bundle = '.portable-build/staged/DBPulse-Portable'
+          $programs = @(Get-ChildItem -Path $bundle -Recurse -File -Filter '*.exe')
+          if ('dbcheck.exe' -notin $programs.Name -or 'DBPulse.exe' -notin $programs.Name) { throw 'Missing client executable' }
+          $profiles = @(Get-NetFirewallProfile)
+          if (!$profiles.Count -or ($profiles | Where-Object Enabled -ne True)) { throw 'Firewall disabled' }
+          $group = "DBPulse-offline-$([guid]::NewGuid())"
+          try {
+            foreach ($program in $programs) {
+              New-NetFirewallRule -DisplayName "$group $($program.Name)" -Group $group -Direction Outbound -Action Block -Program $program.FullName -RemoteAddress '0.0.0.0-126.255.255.255','128.0.0.0-255.255.255.255','::2-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff' | Out-Null
+            }
+            $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore -Group $group | Where-Object Enabled -eq True)
+            if ($rules.Count -ne $programs.Count) { throw 'Incomplete outbound isolation' }
+            Write-Host "Offline verification active for $($rules.Count) client executables"
+            foreach ($key in 'JAVA_HOME','PYTHONHOME','PYTHONPATH','CLASSPATH','GITHUB_TOKEN') {
+              [Environment]::SetEnvironmentVariable($key, $null, 'Process')
+            }
+            $env:Path = "$env:SystemRoot\System32"
+            & $python build/release_pipeline.py check-component --bundle .portable-build/staged/DBPulse-Portable --platform '${{ matrix.platform }}' --output '.portable-build/staged/DBPulse-Portable/verification/${{ matrix.platform }}.json'
+            if ($LASTEXITCODE -ne 0) { throw 'Offline verification failed' }
+          } finally {
+            Remove-NetFirewallRule -Group $group
+          }
       - name: Stage verified native component
         shell: bash
         run: |
