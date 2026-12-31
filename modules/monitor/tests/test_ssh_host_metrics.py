@@ -1,7 +1,9 @@
 # Copyright 2025-2026 sec.hn.cn (X.U zx) <xuzhongxin@sec.hn.cn>
 # SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
+import base64
 from contextlib import nullcontext
+import json
 import time
 from unittest.mock import Mock
 
@@ -96,3 +98,46 @@ def test_disk_baseline_reset_after_missing_sample(collector, monkeypatch):
         snap = {}
         collector._attach_host(snap, 'demo', SOURCE)
         assert snap.get('host_disk_read_mb_s') == rate
+
+
+@pytest.mark.parametrize('banner', ['OpenSSH_for_Windows_9.5', 'Win32-OpenSSH_8.9', 'OpenSSH-Win64'])
+def test_windows_pwsh_fallback_and_service_names(collector, monkeypatch, banner):
+    data = dict(host_collector_source='powershell', host_cpu=0, host_mem=60,
+                host_services=[dict(display_name='数据库服务')], host_services_running=1)
+    frame = base64.b64encode(json.dumps(data, ensure_ascii=False).encode())
+    peer, ch = peer_with_output(monkeypatch, b'\xffnotice\nDBPULSE_JSON:B64:' + frame + b'\r\n')
+    peer.get_transport.return_value.remote_version = 'SSH-2.0-' + banner
+    failed = Mock()
+    failed.recv_ready.return_value = False
+    failed.recv_stderr_ready.return_value = False
+    failed.recv_exit_status.return_value = 9009
+    peer.exec_command.side_effect = [(Mock(), Mock(channel=failed), Mock()), peer.exec_command.return_value]
+    result = collector._collect_host(SOURCE)
+    assert result == data
+    assert [c.args[0].split()[0] for c in peer.exec_command.call_args_list] == ['powershell.exe', 'pwsh.exe']
+    assert all(c.kwargs['timeout'] == 30 for c in peer.exec_command.call_args_list)
+    failed.close.assert_called_once()
+    ch.close.assert_called_once()
+    peer.connect.assert_called_once()
+    peer.close.assert_called_once()
+
+
+@pytest.mark.parametrize('frame', [b'B64:invalid!', b'{}\nDBPULSE_JSON:{}'])
+def test_windows_invalid_frame_does_not_retry(collector, monkeypatch, frame):
+    peer, ch = peer_with_output(monkeypatch, b'DBPULSE_JSON:' + frame)
+    peer.get_transport.return_value.remote_version = 'SSH-2.0-OpenSSH_for_Windows_9.1'
+    result = collector._collect_host(SOURCE)
+    assert result['host_collector_source'] == 'unavailable'
+    peer.exec_command.assert_called_once()
+    ch.close.assert_called_once()
+
+
+def test_windows_denied_memory_safe_diagnostic(collector, monkeypatch):
+    peer, _ = peer_with_output(monkeypatch, b'')
+    peer.get_transport.return_value.remote_version = 'SSH-2.0-OpenSSH_for_Windows_9.5'
+    collector._run_host_script = Mock(return_value={
+        'host_collector_source': 'unavailable', 'host_error': 'cannot read Win32_OperatingSystem private'})
+    result = collector._collect_host(SOURCE)
+    assert 'CIM/WMI' in screen_metrics._screen_host_error(result['host_error'])
+    assert 'private' not in str(result)
+    collector._run_host_script.assert_called_once()

@@ -13,7 +13,7 @@
 # (PowerShell 3+ / CIM / Get-Process ship with Windows).
 #
 # Launcher used by modules/pro/metrics_collector.py:
-#   powershell.exe -NoLogo -NoProfile -NonInteractive -Command <stdin scriptblock>
+#   powershell.exe or pwsh.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand <launcher>
 #
 # Optional config is injected by the center host as a single extra first line:
 #   $RxConfigB64 = '<base64 of a UTF-8 JSON object>'
@@ -41,9 +41,9 @@ try {
     }
 } catch {}
 
-function Get-WmiObj([string]$class, [string]$filter = '') {
+function Get-WmiObj([string]$class, [string]$filter = '', [string]$onError = 'SilentlyContinue') {
     if (-not $osObj) { return }
-    $argsMap = @{}
+    $argsMap = @{ErrorAction=$onError}
     if ($filter) { $argsMap.Filter = $filter }
     if ($hasCim) {
         return Get-CimInstance -ClassName $class -OperationTimeoutSec 2 @argsMap
@@ -121,15 +121,15 @@ try {
     if ($cpuObj -and $cpuObj.Name) { $cpuModel = [string]$cpuObj.Name }
 } catch {}
 
-$cpuPct = 0.0
+$cpuPct = $null
 try {
     $perfCpu = Get-WmiObj 'Win32_PerfFormattedData_PerfOS_Processor' "Name='_Total'"
-    if ($perfCpu) { $cpuPct = [double]$perfCpu.PercentProcessorTime }
+    if ($null -ne $perfCpu.PercentProcessorTime) { $cpuPct = [double]$perfCpu.PercentProcessorTime }
 } catch {}
-if (-not $cpuPct) {
+if ($null -eq $cpuPct) {
     try {
-        $avg = Get-WmiObj 'Win32_Processor' | Measure-Object -Property LoadPercentage -Average
-        if ($avg -and $avg.Average) { $cpuPct = [double]$avg.Average }
+        $avg = Get-WmiObj 'Win32_Processor' | Where-Object { $null -ne $_.LoadPercentage } | Measure-Object -Property LoadPercentage -Average
+        if ($null -ne $avg.Average) { $cpuPct = [double]$avg.Average }
     } catch {}
 }
 
@@ -156,7 +156,11 @@ if ($memTotalB -le 0) {
 
 $swapTotalB = 0.0; $swapUsedB = 0.0; $swapPct = 0.0
 try {
-    foreach ($pf in (Get-WmiObj 'Win32_PageFileUsage')) {
+    $pageFiles = $null
+    if ($osObj) {
+        $pageFiles = @(Get-WmiObj 'Win32_PageFileUsage' -onError Stop)
+    }
+    foreach ($pf in $pageFiles) {
         $swapTotalB += [double]$pf.AllocatedBaseSize * 1048576
         $swapUsedB += [double]$pf.CurrentUsage * 1048576
     }
@@ -166,6 +170,7 @@ try {
 $diskReadBytes = 0.0; $diskWriteBytes = 0.0
 $diskReadCount = 0.0; $diskWriteCount = 0.0
 $diskReadMs = 0.0; $diskWriteMs = 0.0
+$pd = $null
 try {
     $pd = Get-WmiObj 'Win32_PerfRawData_PerfDisk_PhysicalDisk' "Name='_Total'"
     if ($pd) {
@@ -300,8 +305,6 @@ foreach ($svc in $services) {
 $out = [ordered]@{
     host_collector_source   = 'powershell'
     host_os                 = 'windows'
-    host_cpu                = [math]::Round($cpuPct, 1)
-    host_cpu_iowait         = 0
     host_cpu_count          = $cpuCount
     host_cpu_model          = $cpuModel
     host_mem_total          = [long]$memTotalB
@@ -332,6 +335,18 @@ $out = [ordered]@{
     host_service_sample_ms  = [int]($dtSec * 1000)
 }
 
+# A denied performance class must not turn into a healthy zero reading.
+if ($null -ne $cpuPct) { $out.host_cpu = [math]::Round($cpuPct, 1) }
+if ($null -eq $pageFiles) {
+    foreach ($key in @($out.Keys)) {
+        if ($key -like 'host_swap*') { $out.Remove($key) }
+    }
+}
+if ($null -eq $pd.DiskReadBytesPerSec -or $null -eq $pd.DiskWriteBytesPerSec) {
+    foreach ($key in @($out.Keys)) {
+        if ($key -like 'host_disk_*') { $out.Remove($key) }
+    }
+}
 if ($unreadable -and -not $services.Count) {
     foreach ($key in @($out.Keys)) {
         if ($key -like 'host_services_*' -and $key -ne 'host_services_unreadable') { $out.Remove($key) }
