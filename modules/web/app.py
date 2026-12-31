@@ -3650,86 +3650,27 @@ def api_test_ollama():
         return jsonify({'ok': False, 'msg': _t('webui.err_conn_failed').format(e=e)})
 
 
-def _probe_openai_model(api_url, api_key, model):
-    """退化探测：用用户填写的 model 向 /chat/completions 发一次最小请求，
-    验证该模型是否真实可用（用于 /models 端点不可用或返回空时）。"""
-    import urllib.request, json as _json
-    chat_url = api_url + '/chat/completions'
-    payload = _json.dumps({
-        'model': model,
-        'messages': [{'role': 'user', 'content': 'hi'}],
-        'max_tokens': 1,
-        'stream': False,
-    }).encode('utf-8')
-    req = urllib.request.Request(chat_url, data=payload, headers={
-        'Content-Type': 'application/json',
-        'Authorization': f'Bearer {api_key}'
-    })
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = resp.read().decode('utf-8', errors='ignore')
-            try:
-                result = _json.loads(body)
-            except _json.JSONDecodeError:
-                result = {}
-            if isinstance(result, dict) and result.get('choices'):
-                return jsonify({'ok': True, 'msg': _t('webui.ai_test_ok')})
-            return jsonify({'ok': False, 'msg': (_t('webui.ai_test_fail') or '测试失败') + ': 模型 "%s" 未返回有效响应' % model})
-    except urllib.error.HTTPError as e:
-        err_body = e.read().decode('utf-8', errors='replace')[:300]
-        err_lower = err_body.lower()
-        # 模型不存在类错误：404/400 + 响应体含 model not found / does not exist 等
-        is_model_err = (e.code in (404, 400)) and (
-            'model' in err_lower and ('not found' in err_lower or 'does not exist' in err_lower or '无此模型' in err_lower)
-        )
-        if is_model_err:
-            return jsonify({'ok': False, 'msg': '模型 "%s" 不可用或不存在: %s' % (model, err_body[:150])})
-        return jsonify({'ok': False, 'msg': 'HTTP %d: %s' % (e.code, err_body)})
-    except Exception as e:
-        return jsonify({'ok': False, 'msg': _t('webui.err_conn_failed').format(e=e)})
-
-
 @app.route('/api/test_openai', methods=['POST'])
 def api_test_openai():
-    """测试 OpenAI / 兼容 API 连接（OpenAI、DeepSeek、Azure 等），
-    并校验用户填写的 model 是否真实存在于可用模型中。"""
-    import urllib.request, json as _json
-    data = request.json or {}
-    api_url = (data.get('api_url') or 'https://api.openai.com/v1').rstrip('/')
-    api_key = data.get('api_key', '')
-    model = data.get('model') or 'gpt-4o-mini'
+    """Use a fixed, non-sensitive prompt to verify the actual chat endpoint."""
+    from modules.web.chat_response import ChatError, request_answer
 
+    data = request.json or {}
+    api_key = data.get('api_key', '')
     if not api_key:
         return jsonify({'ok': False, 'msg': _t('webui.ai_err_no_key')})
-
-    # 先用 /models 端点验证 API Key 是否有效，并校验用户填写的 model
-    test_url = api_url + '/models'
+    _, url = _online_endpoint({'online_api_url': data.get('api_url') or 'https://api.openai.com/v1'})
+    payload = {
+        'model': data.get('model') or 'gpt-4o-mini',
+        'messages': [{'role': 'user', 'content': '只回复 OK'}],
+        'max_tokens': 512,
+        'stream': True,
+    }
     try:
-        req = urllib.request.Request(test_url, headers={
-            'Content-Type': 'application/json',
-            'Authorization': f'Bearer {api_key}'
-        })
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            body = resp.read().decode('utf-8')
-            try:
-                result = _json.loads(body)
-                models = result.get('data', [])
-                if isinstance(models, list) and len(models) > 0:
-                    model_ids = [m.get('id', '') for m in models]
-                    if model in model_ids:
-                        return jsonify({'ok': True, 'msg': _t('webui.ai_test_ok') + '，可用模型: ' + ', '.join(model_ids[:5])})
-                    # 模型不在可用列表中 → 明确失败，不再误报"连接成功"
-                    return jsonify({'ok': False, 'msg': '模型名称 "%s" 不在可用模型列表中，可用模型示例: %s' % (model, ', '.join(model_ids[:5]))})
-                # /models 返回空列表，退化到真实 chat 探测
-                return _probe_openai_model(api_url, api_key, model)
-            except _json.JSONDecodeError:
-                # /models 返回非标准格式，退化到真实 chat 探测
-                return _probe_openai_model(api_url, api_key, model)
-    except urllib.error.HTTPError as e:
-        # /models 调用失败（如某些兼容网关无此端点），退化到真实 chat 探测
-        return _probe_openai_model(api_url, api_key, model)
-    except Exception as e:
-        return jsonify({'ok': False, 'msg': _t('webui.err_conn_failed').format(e=e)})
+        answer = request_answer(url, api_key, payload, 30)
+    except ChatError as exc:
+        return jsonify(ok=False, msg=str(exc))
+    return jsonify(ok=True, msg='测试成功，模型回答：' + answer[:120])
 
 
 @app.route('/api/test_ssh', methods=['POST'])
@@ -8932,6 +8873,12 @@ def _load_ai_config():
     }
 
 
+def _chat_backend(cfg):
+    if cfg.get('online_enabled') and cfg.get('backend') != 'openai':
+        return cfg.get('online_backend', 'openai')
+    return cfg.get('backend', 'ollama')
+
+
 def _call_llm(prompt: str, system: str = '', stream_callback=None,
               session_id=None, egress_ticket=None, purpose='AI 问答') -> str:
     """调用 LLM API 生成文本（支持 Ollama 和 OpenAI 协议兼容的远程模型）
@@ -8943,11 +8890,8 @@ def _call_llm(prompt: str, system: str = '', stream_callback=None,
         purpose: 外发用途描述，回显给用户时说明"这些数据为什么要发出去"
     """
     cfg = _load_ai_config()
-    backend = cfg.get('backend', 'ollama')
+    backend = _chat_backend(cfg)
     timeout = int(cfg.get('timeout', 600))
-    # 在线模型已启用时，优先走在线后端（online_enabled 开关生效）
-    if cfg.get('online_enabled', False) and backend != 'openai':
-        backend = cfg.get('online_backend', 'openai')
 
     if backend == 'ollama':
         return _call_llm_ollama(cfg, prompt, system, timeout, stream_callback)
@@ -9137,59 +9081,16 @@ def _call_llm_openai(cfg: dict, prompt: str, system: str, timeout: int, stream_c
     payload = {
         'model': model,
         'messages': messages,
-        'temperature': 0.3,
-        'stream': stream_callback is not None,  # 流式模式
+        'max_tokens': int(cfg.get('max_tokens') or 8192),
+        'stream': stream_callback is not None,
     }
 
+    from modules.web.chat_response import ChatError, request_answer
     try:
-        if stream_callback:
-            # 流式模式：使用 requests 库（需要安装）
-            try:
-                import requests
-            except ImportError:
-                return '[流式模式需要安装 requests 库：pip install requests]'
-            
-            headers = {'Content-Type': 'application/json'}
-            if api_key:
-                headers['Authorization'] = f'Bearer {api_key}'
-            
-            full_response = ''
-            with requests.post(url, json=payload, headers=headers, stream=True, timeout=timeout, allow_redirects=False) as r:
-                for line in r.iter_lines():
-                    if line:
-                        line = line.decode('utf-8')
-                        if line.startswith('data: '):
-                            data_str = line[6:]
-                            if data_str == '[DONE]':
-                                break
-                            try:
-                                data = json.loads(data_str)
-                                choices = data.get('choices', [])
-                                if choices:
-                                    delta = choices[0].get('delta', {})
-                                    chunk = delta.get('content', '')
-                                    if chunk:
-                                        full_response += chunk
-                                        stream_callback(chunk)
-                            except json.JSONDecodeError:
-                                pass
-            return full_response.strip()
-        else:
-            # 非流式模式（兼容旧代码）
-            import urllib.request
-            headers = {'Content-Type': 'application/json'}
-            if api_key:
-                headers['Authorization'] = f'Bearer {api_key}'
-            req = urllib.request.Request(url, data=json.dumps(payload).encode('utf-8'),
-                                        headers=headers)
-            with __import__('modules.core.data_security',fromlist=['egress_urlopen']).egress_urlopen(req,timeout=timeout) as resp:
-                result = json.loads(resp.read().decode('utf-8'))
-                choices = result.get('choices', [])
-                if choices:
-                    return choices[0].get('message', {}).get('content', '').strip()
-                return ''
-    except Exception as e:
-        return f'[OpenAI API 调用失败: {e}]'
+        return request_answer(url, api_key, payload, timeout, stream_callback,
+                              allow_fallback=not egress_ticket)
+    except ChatError as exc:
+        return f'[OpenAI API 调用失败: {exc}]'
 
 
 # ══════════════════════════════════════════════════════════════
@@ -9247,7 +9148,7 @@ def _classify_chat_intent(user_message: str) -> str:
     """
     轻量级意图分类：判断用户问题是「智能诊断」/「启动工作流」/「巡检执行」还是「知识问答」
     返回: 'diagnose' | 'workflow' | 'inspect' | 'qa'
-    策略：先关键词匹配，再 fallback 到 LLM
+    策略：关键词匹配，未命中走问答
     """
     msg = user_message.strip().lower()
 
@@ -9291,37 +9192,17 @@ def _classify_chat_intent(user_message: str) -> str:
     if any(kw in msg for kw in inspect_keywords):
         return 'inspect'
 
-    # 问答关键词（数据库知识类 + 上下文查询）
-    qa_keywords = [
-        # 数据库知识
-        '怎么', '如何', '为什么', '是什么', '有哪些', '推荐', '最佳实践',
-        '如何优化', '怎么办', '什么原因', '怎么解决',
-        'how to', 'what is', 'why', 'best practice', 'recommend',
-        '慢查询', '索引', '事务', '锁', '备份', '恢复',
-        'innodb', 'buffer pool', 'wal', 'redo', 'undo',
-        'vacuum', 'autovacuum', '归档',
-        # v2.6.2: 上下文感知类问题
-        '当前', '页面', '哪个', '什么页', '在哪里', '选中', '正在',
-        '你好', 'hi', 'hello', '帮助', 'help',
-    ]
-    for kw in qa_keywords:
-        if kw in msg:
-            return 'qa'
+    # Unmatched messages always default to QA. Avoid a redundant remote call.
+    return 'qa'
 
-    # 默认：尝试用 LLM 判断
-    try:
-        cfg = _load_ai_config()
-        backend = cfg.get('backend', 'ollama')
-        if backend in ('ollama', 'openai'):
-            system_prompt = """你是一个意图分类器。用户发来一条消息给数据库巡检助手。
-请判断这是「巡检执行」（需要连接数据库执行巡检操作）还是「知识问答」（询问数据库运维知识）。
-只输出 inspect 或 qa，不要输出其他内容。"""
-            response = _call_llm(user_message, system_prompt)
-            if 'qa' in response.lower():
-                return 'qa'
-        return 'qa'  # v2.6.2: 默认走问答模式，巡检需要明确意图
-    except Exception:
-        return 'qa'  # v2.6.2: 异常时默认问答，避免误判为巡检报错
+
+def _chat_failure(answer):
+    from modules.web.chat_response import EMPTY
+    if not answer or not answer.strip():
+        return EMPTY
+    if answer.startswith(('[OpenAI API 调用失败:', '[Ollama 调用失败:', '[在线模型未启用', '[AI 后端未启用')):
+        return answer
+    return None
 
 
 def _answer_chat_qa(session_id: str, user_message: str, db_type: str = None, context: dict = None,
@@ -9333,7 +9214,7 @@ def _answer_chat_qa(session_id: str, user_message: str, db_type: str = None, con
         context: 前端上下文，包含 page, datasource_id, datasource_name, db_type, sql_content, template_id
     """
     cfg = _load_ai_config()
-    backend = cfg.get('backend', 'ollama')
+    backend = _chat_backend(cfg)
     rag_cfg = cfg.get('rag', {})
     rag_enabled = rag_cfg.get('enabled', True) if isinstance(rag_cfg, dict) else True
 
@@ -9350,15 +9231,6 @@ def _answer_chat_qa(session_id: str, user_message: str, db_type: str = None, con
             'rag_disabled': True,
         }
 
-    # 检查 RAG
-    if not rag_enabled:
-        return {
-            'ok': True,
-            'answer': '💡 RAG 知识库未启用。请在「AI 诊断」设置中开启 RAG 知识库功能，以获得基于文档的智能问答。\n\n> 即使未启用知识库，我也可以尝试基于自身知识回答您的问题。',
-            'rag_used': False,
-            'rag_disabled': True,
-        }
-
     # 尝试 RAG 检索
     rag_context = ''
     rag_used = False
@@ -9366,7 +9238,7 @@ def _answer_chat_qa(session_id: str, user_message: str, db_type: str = None, con
         from modules.rag import RAGRetriever, VectorStore, OllamaEmbedding, OpenAIEmbedding
         vs = VectorStore()
         stats = vs.get_collection_stats()
-        if stats.get('total_chunks', 0) > 0:
+        if rag_enabled and stats.get('total_chunks', 0) > 0:
             if backend == 'ollama':
                 emb = OllamaEmbedding()
             else:
@@ -9460,16 +9332,20 @@ def _answer_chat_qa(session_id: str, user_message: str, db_type: str = None, con
         answer = _call_llm(prompt, system_prompt, session_id=session_id,
                            egress_ticket=egress_ticket,
                            purpose='AI 知识问答（调用远程模型）')
+        failure = _chat_failure(answer)
+        if failure:
+            return dict(ok=False, answer=failure, rag_used=rag_used, rag_disabled=not rag_enabled)
         # 保存到会话历史
         _add_to_history(session_id, 'user', user_message)
         _add_to_history(session_id, 'ai', answer)
-        return {'ok': True, 'answer': answer, 'rag_used': rag_used, 'rag_disabled': False}
+        return {'ok': True, 'answer': answer, 'rag_used': rag_used, 'rag_disabled': not rag_enabled}
     except Exception as e:
         # 外发审批不是"失败"，必须上抛给路由层渲染审批卡片
         from modules.core.egress_consent import EgressApprovalRequired
         if isinstance(e, EgressApprovalRequired):
             raise
-        return {'ok': True, 'answer': f'❌ LLM 调用失败: {e}\n\n请检查 AI 后端服务是否正常运行。', 'rag_used': False, 'rag_disabled': False}
+        return dict(ok=False, answer='模型调用失败，请检查后端服务后重试。',
+                    rag_used=rag_used, rag_disabled=not rag_enabled)
 
 
 def parse_intent(user_message: str) -> dict:
@@ -10015,6 +9891,11 @@ def _try_platform_query(message):
     msg = (message or '').strip().lower()
     if not msg:
         return None
+
+    from modules.web.chat_docs import lookup
+    docs = lookup(message)
+    if docs is not None:
+        return docs
 
     type_label, type_filter = _detect_platform_type_filter(msg)
 
@@ -10708,6 +10589,10 @@ def _stream_inspection_response(data, message, session_id, chat_context):
     yield f"data: {json.dumps({'type': 'inspect_start', 'task_id': task_id, 'message': f'🔍 已启动 **{matched_name or db_name or db_type}** 的巡检任务...', 'db_name': matched_name or ds.get('name', ''), 'host': ds.get('host', ''), 'port': ds.get('port', ''), 'db_type': db_type}, ensure_ascii=False)}\n\n"
 
 
+def _chat_event(event_type, **fields):
+    return 'data: ' + json.dumps(dict(type=event_type, **fields), ensure_ascii=False) + '\n\n'
+
+
 @app.route('/api/chat/stream', methods=['POST'])
 def api_chat_stream():
     """SSE 流式返回 AI 回复（v2.6.3+）自动意图分类"""
@@ -10757,7 +10642,6 @@ def api_chat_stream():
         # ═══ 意图分类（自动判断问答 vs 巡检）═══
         _task_ticket = str(data.get('task_ticket') or '')
         chat_intent = _classify_chat_intent(message)
-        print(f'[AI Stream] 意图分类: "{message[:40]}" → {chat_intent}', flush=True)
 
         # ═══ 智能诊断意图：贯通诊断中心（多专家协同）═══
         if chat_intent == 'diagnose':
@@ -10786,7 +10670,7 @@ def api_chat_stream():
 
         # ═══ 问答模式：流式 LLM 回复（原有逻辑）═══
         cfg = _load_ai_config()
-        backend = cfg.get('backend', 'ollama')
+        backend = _chat_backend(cfg)
         rag_cfg = cfg.get('rag', {})
         rag_enabled = rag_cfg.get('enabled', True) if isinstance(rag_cfg, dict) else True
 
@@ -10915,32 +10799,16 @@ def api_chat_stream():
 
         def generate():
             q = Queue()
-            full_chunks = []
-            import sys
-
-            print(f'[AI Stream] 后端启动, backend={backend}, model={cfg.get("model", cfg.get("online_model", "unknown"))}', flush=True)
-            print(f'[AI Stream] prompt长度={len(prompt)}, system_prompt长度={len(system_prompt)}', flush=True)
-
-            def stream_callback(chunk):
-                """LLM 流式回调：将 chunk 放入队列"""
-                full_chunks.append(chunk)
-                q.put(('chunk', chunk))
-                print(f'[AI Stream] chunk: {chunk!r}', flush=True)
 
             def run_llm():
-                """在子线程中调用 LLM"""
                 try:
-                    print(f'[AI Stream] 开始调用 _call_llm...', flush=True)
-                    result = _call_llm(prompt, system_prompt, stream_callback=stream_callback,
-                                        session_id=session_id, egress_ticket=egress_ticket,
-                                        purpose='AI 知识问答（调用远程模型）')
-                    print(f'[AI Stream] _call_llm 返回: result={result!r}, len(full_chunks)={len(full_chunks)}', flush=True)
+                    result = _call_llm(prompt, system_prompt,
+                                       stream_callback=lambda chunk: q.put(('chunk', chunk)),
+                                       session_id=session_id, egress_ticket=egress_ticket,
+                                       purpose='AI 知识问答（调用远程模型）')
                     q.put(('done', result))
-                except Exception as e:
-                    print(f'[AI Stream] _call_llm 异常: {e}', file=sys.stderr, flush=True)
-                    import traceback
-                    traceback.print_exc()
-                    q.put(('error', str(e)))
+                except Exception:
+                    q.put(('error', '模型调用失败，请检查后端服务后重试。'))
 
             # 启动 LLM 调用线程
             t = threading.Thread(target=run_llm, daemon=True)
@@ -10952,49 +10820,31 @@ def api_chat_stream():
                 '正在生成回答…',
                 detail=('后端：%s\n模型：%s\n已检索知识库：%s'
                         % (backend,
-                           cfg.get('model') or cfg.get('online_model') or 'unknown',
+                           cfg.get('online_model' if backend == 'openai' else 'model') or 'unknown',
                            '是' if rag_context else '否')),
             )
             yield f"data: {json.dumps({'type': 'start'})}\n\n"
 
-            # 从队列读取 chunk 并流式发送
+            chunks = []
             while True:
-                msg_type, data = q.get()
+                msg_type, value = q.get()
                 if msg_type == 'chunk':
-                    chunk_data = json.dumps({'type': 'chunk', 'content': data}, ensure_ascii=False)
-                    yield f"data: {chunk_data}\n\n"
-                elif msg_type == 'done':
-                    # 保存会话历史
-                    full_text = ''.join(full_chunks) if full_chunks else (data or '')
+                    chunks.append(value)
+                    yield _chat_event('chunk', content=value)
+                    continue
 
-                    # Fallback：如果流式返回空内容，尝试非流式调用
-                    if not full_text.strip() and not str(data or '').startswith('['):
-                        print(f'[AI Stream] 流式返回空内容, 执行 fallback 非流式调用...', flush=True)
-                        try:
-                            fallback_result = _call_llm(prompt, system_prompt, stream_callback=None,
-                                                         session_id=session_id, egress_ticket=egress_ticket,
-                                                         purpose='AI 知识问答（调用远程模型）')
-                            print(f'[AI Stream] fallback 返回: {fallback_result!r}', flush=True)
-                            if fallback_result and not fallback_result.startswith('['):
-                                # 将完整结果作为单个 chunk 发送
-                                fb_chunk = json.dumps({'type': 'chunk', 'content': fallback_result}, ensure_ascii=False)
-                                yield f"data: {fb_chunk}\n\n"
-                                full_text = fallback_result
-                        except Exception as fb_err:
-                            print(f'[AI Stream] fallback 失败: {fb_err}', file=sys.stderr, flush=True)
-                            if not full_text:
-                                full_text = f'[AI 生成失败，请检查 Ollama 服务是否正常运行]'
-
-                    print(f'[AI Stream] 完成, full_text长度={len(full_text)}, 内容预览: {full_text[:200]!r}', flush=True)
+                streamed = ''.join(chunks).strip()
+                answer = streamed or value
+                failure = value if msg_type == 'error' else _chat_failure(value or answer)
+                if failure:
+                    yield _chat_event('error', message=failure)
+                else:
+                    if not streamed:
+                        yield _chat_event('chunk', content=answer)
                     _add_to_history(session_id, 'user', message)
-                    _add_to_history(session_id, 'ai', full_text)
-                    # 发送完成标记
-                    yield f"data: {json.dumps({'type': 'done'})}\n\n"
-                    break
-                elif msg_type == 'error':
-                    error_data = json.dumps({'type': 'error', 'message': data}, ensure_ascii=False)
-                    yield f"data: {error_data}\n\n"
-                    break
+                    _add_to_history(session_id, 'ai', answer)
+                yield _chat_event('done')
+                break
 
             t.join(timeout=5)
         
@@ -11008,8 +10858,8 @@ def api_chat_stream():
             _done = json.dumps({'type': 'done'})
             return Response(f"data: {_d}\n\ndata: {_done}\n\n",
                             mimetype='text/event-stream')
-        error_json = json.dumps({'type': 'error', 'message': str(e)})
-        return Response(f"data: {error_json}\n\n", mimetype='text/event-stream')
+        return Response(_chat_event('error', message='聊天请求失败，请检查配置后重试。'),
+                        mimetype='text/event-stream')
 
 
 @app.route('/api/chat/egress_decision', methods=['POST'])
@@ -11175,12 +11025,8 @@ def api_chat():
 
         # ─── 知识问答模式 ───
         if chat_intent == 'qa':
-            qa_db_type = None
-            # 尝试从消息中提取 db_type（用于 RAG 过滤）
-            intent = parse_intent(message)
-            qa_db_type = intent.get('db_type')
-            if qa_db_type == 'unknown':
-                qa_db_type = None
+            _, types = _detect_platform_type_filter(message.lower())
+            qa_db_type = chat_context.get('db_type') or (min(types) if types else None)
 
             try:
                 result = _answer_chat_qa(session_id, message, db_type=qa_db_type,
@@ -11193,8 +11039,8 @@ def api_chat():
                     return jsonify(dict(_qa_err.to_dict(), ok=True))
                 raise
             resp = {
-                'ok': True,
-                'type': 'qa',
+                'ok': result['ok'],
+                'type': 'qa' if result['ok'] else 'error',
                 'message': result['answer'],
                 'rag_used': result['rag_used'],
                 'rag_disabled': result['rag_disabled'],

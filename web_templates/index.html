@@ -21289,7 +21289,7 @@ async function testOpenAI() {
     });
     const data = await resp.json();
     if (data.ok) {
-      result.textContent = i18n('webui.ai_test_ok');
+      result.textContent = data.msg || i18n('webui.ai_test_ok');
       result.style.color = '#00C8A0';
     } else {
       result.textContent = (i18n('webui.ai_test_fail') || '测试失败') + ': ' + (data.error || data.msg || '');
@@ -26575,6 +26575,7 @@ let chatSessionId = 'default_' + Math.random().toString(36).slice(2, 8);
 // ─── Markdown 渲染器 (v2.6.3) ──────────────────────
 function renderMarkdown(text) {
   if (!text) return '';
+  text = escapeHtml(String(text));
   
   // 1. 代码块：```language\ncode```
   text = text.replace(/```(\w+)?\n([\s\S]*?)```/g, function(match, lang, code) {
@@ -26606,7 +26607,7 @@ function renderMarkdown(text) {
   text = text.replace(/^(\d+)\. (.*?)$/gm, '<div style="padding-left:16px; margin:4px 0"><span style="color:var(--accent)">$1.</span> $2</div>');
   
   // 9. 链接
-  text = text.replace(/\[([^\]]+)\]\(([^)]+)\)/g, '<a href="$2" target="_blank" style="color:var(--accent); text-decoration:none">$1 ↗</a>');
+  text = text.replace(/\[([^\]]+)\]\((https?:\/\/[^\s"'<>()]+)\)/gi, '<a href="$2" target="_blank" rel="noopener noreferrer" style="color:var(--accent); text-decoration:none">$1 ↗</a>');
 
   // 10. 表格
   if (/^\|.+\|$/m.test(text)) {
@@ -26873,6 +26874,7 @@ function setInputEnabled(enabled) {
   const btn = document.getElementById('chat-send-btn');
   if (textarea) textarea.disabled = !enabled;
   if (btn) btn.disabled = !enabled;
+  document.getElementById('chat-docs-btn').disabled = !enabled;
 }
 
 function showChatStatus(text) {
@@ -27173,9 +27175,9 @@ async function sendChatMessage(messageOverride, egressTicket, echoUser, taskTick
   // 自动获取当前页面上下文
   const context = Object.assign(getChatContext(), extraContext || {});
 
-  // v2.6.3：使用 SSE 流式接收
+  // 收到流后断线时禁止自动重放任务或已审批的请求。
+  let streamStarted = false;
   try {
-    console.log('[AI Chat] 发送 SSE 请求...', { message: message.substring(0, 50), session_id: chatSessionId });
     const res = await fetch('/api/chat/stream', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
@@ -27200,6 +27202,8 @@ async function sendChatMessage(messageOverride, egressTicket, echoUser, taskTick
     // thinking / chunk / qa / inspect_* / approval 事件到达。
 
     let fullContent = '';
+    let finished = false;
+    let failed = false;
     let thinkingStages = [];   // 本轮收集到的思考阶段（供折叠回看）
     let thinkingEl = null;     // 局部引用，避免用全局 id 造成多轮串台
     let thinkingBody = null;
@@ -27232,14 +27236,13 @@ async function sendChatMessage(messageOverride, egressTicket, echoUser, taskTick
 
     // 读取 SSE 流
     const reader = res.body.getReader();
+    streamStarted = true;
     const decoder = new TextDecoder();
     let buffer = '';
 
     while (true) {
       const {done, value} = await reader.read();
-      if (done) break;
-
-      buffer += decoder.decode(value, {stream: true});
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, {stream: true});
       const lines = buffer.split('\n');
       buffer = lines.pop();  // 保留最后一个不完整的行
 
@@ -27400,26 +27403,42 @@ async function sendChatMessage(messageOverride, egressTicket, echoUser, taskTick
               return;  // 等用户决定，本次流到此为止
 
             } else if (data.type === 'done') {
-              // 完成
+              finished = true;
               hideTypingIndicator();
             } else if (data.type === 'error') {
+              failed = true;
               hideTypingIndicator();
-              if (!aiMsgEl) aiMsgEl = addChatMessage('', 'ai', true);
-              aiMsgEl.innerHTML = `❌ ${data.message}`;
+              addChatMessage('❌ ' + (data.message || '回答生成失败，请重试。'), 'ai', false);
             }
           } catch (e) {
-            console.error('SSE parse error:', e, line);
+            console.error('SSE parse error:', e);
           }
         }
       }
+      if (done || finished) break;
     }
-
+    hideTypingIndicator();
+    if (!failed && (!aiMsgEl?.textContent.trim() || (!finished && fullContent))) {
+      failed = true;
+      addChatMessage(finished ? '未收到回答正文，请检查模型配置后重试。' : '回答传输中断，请重试。', 'ai', false);
+    }
+    if (thinkingEl) {
+      thinkingEl.querySelector('summary').textContent = failed ? '回答未完成' : '回答已完成';
+    }
+    const box = document.getElementById('chat-messages');
+    box.scrollTop = box.scrollHeight;
     setInputEnabled(true);
     hideChatStatus();
 
   } catch (error) {
     console.error('[AI Chat] SSE 请求失败:', error);
     hideTypingIndicator();
+    if (streamStarted || taskTicket || egressTicket) {
+      addChatMessage('回答传输中断，请核对任务状态后重试。', 'ai', false);
+      setInputEnabled(true);
+      hideChatStatus();
+      return;
+    }
     // fallback：使用旧的非流式接口
     console.log('[AI Chat] 尝试 fallback 到 /api/chat ...');
     try {
@@ -28625,6 +28644,7 @@ async function deleteBackupHistory(recordId) {
               placeholder="输入问题或巡检需求，如：检查MySQL连接数..."
               onkeydown="if(event.key==='Enter' && !event.shiftKey){event.preventDefault();sendChatMessage()}"></textarea>
     <div style="display:flex;align-items:center;justify-content:space-between" data-page-node-id="xFwdd50xoHyqinxbtFjcIv">
+      <button id="chat-docs-btn" type="button" onclick="sendChatMessage('联网')" title="查看支持的官方文档和查询示例，不发送当前输入" style="color:var(--accent);background:none;border:0;cursor:pointer">联网查文档</button>
       <span id="chat-hint" style="font-size:11px;color:var(--text-secondary)" data-page-node-id="HZf3KRbmG4ZlQfH79SPUGO">Enter 发送，Shift+Enter 换行</span>
       <button class="chat-send-btn" id="chat-send-btn" onclick="sendChatMessage()" title="发送" data-page-node-id="Y3Fh1jf3dqISCzTFfC34lo">➤</button>
     </div>
