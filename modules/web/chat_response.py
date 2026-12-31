@@ -6,6 +6,40 @@
 import json
 
 
+class VisibleText:
+    """Suppress inline reasoning even when a gateway splits tags across chunks."""
+
+    def __init__(self):
+        self.pending = ''
+        self.hidden = False
+        self.saw_think = False
+
+    def feed(self, chunk, final=False):
+        text = self.pending + chunk
+        self.pending = ''
+        output = []
+        while text:
+            tag = '</think>' if self.hidden else '<think>'
+            pos = text.lower().find(tag)
+            if pos >= 0:
+                if not self.hidden:
+                    output.append(text[:pos])
+                self.saw_think = True
+                self.hidden = not self.hidden
+                text = text[pos + len(tag):]
+                continue
+            if not final:
+                for n in range(min(len(text), len(tag) - 1), 0, -1):
+                    if tag.startswith(text[-n:].lower()):
+                        self.pending = text[-n:]
+                        text = text[:-n]
+                        break
+            if not self.hidden:
+                output.append(text)
+            break
+        return ''.join(output)
+
+
 class ChatError(ValueError):
     """A display-safe failure without the remote response body."""
 
@@ -52,6 +86,7 @@ def complete(url, api_key, payload, timeout, callback=None):
     headers = {'Authorization': f'Bearer {api_key}'} if api_key else {}
     parts = []
     reasoning = False
+    visible = VisibleText()
     try:
         with requests.post(url, json=payload, headers=headers, stream=True,
                            timeout=timeout, allow_redirects=False) as response:
@@ -67,6 +102,7 @@ def complete(url, api_key, payload, timeout, callback=None):
                 msg = choice.get('delta') or choice.get('message') or {}
                 reasoning |= bool(msg.get('reasoning_content') or msg.get('reasoning'))
                 chunk = _text(msg.get('content')) or _text(choice.get('text')) or _text(msg.get('refusal'))
+                chunk = visible.feed(chunk)
                 if chunk:
                     parts.append(chunk)
                     if callback:
@@ -84,9 +120,14 @@ def complete(url, api_key, payload, timeout, callback=None):
         raise ChatError('模型连接失败或中断，请检查网络和服务状态。') from exc
     except (ValueError, TypeError, AttributeError, KeyError, IndexError) as exc:
         raise ChatError('模型响应格式异常，请检查接口是否兼容 Chat Completions。') from exc
+    tail = visible.feed('', final=True)
+    if tail:
+        parts.append(tail)
+        if callback:
+            callback(tail)
     answer = ''.join(parts).strip()
     if not answer:
-        if reasoning:
+        if reasoning or visible.saw_think:
             raise ChatError('模型只返回了推理内容，未生成回答。请提高 max_tokens 或关闭推理模式后重试。')
         if payload.get('stream'):
             raise EmptyStream(EMPTY)
