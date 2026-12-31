@@ -1466,6 +1466,27 @@ def _ts_to_epoch(raw):
         return None
 
 
+def _screen_host_error(reason):
+    # 历史快照可能带原始 SSH 异常、主机地址或 stderr，大屏只展示固定文案。
+    reason = str(reason)
+    for prefix, label in (
+        ('未配置 SSH', '未配置 SSH'), ('未填写 SSH', '未填写 SSH 主机'),
+        ('全局 SSH', 'SSH 采集繁忙，下轮重试'),
+        ('SSH 认证失败', 'SSH 认证失败，请检查凭据和登录策略'),
+        ('SSH 连接超时', 'SSH 连接超时'), ('SSH 连接或握手', 'SSH 连接或握手失败'),
+        ('SSH 命令通道', 'SSH 命令通道异常'), ('SSH 采集超时', 'SSH 采集超时'),
+        ('远端宿主采集超时', 'SSH 采集超时'), ('远端宿主采集输出超限', 'SSH 输出超限'),
+        ('宿主采集脚本缺失', '宿主采集脚本缺失或不可读'),
+        ('Windows 宿主采集脚本缺失', 'Windows 宿主采集脚本缺失或不可读'),
+        ('宿主脚本输出格式', '宿主脚本输出格式异常'),
+        ('宿主脚本无数据', '请检查远端命令权限及 /proc'),
+        ('PowerShell', '请检查 PowerShell 执行权限'),
+    ):
+        if reason.startswith(prefix):
+            return label
+    return '宿主采集异常，请检查 SSH 配置'
+
+
 def _read_host_metrics(iid):
     """读取指定实例最近一次宿主资源快照。
 
@@ -1488,7 +1509,7 @@ def _read_host_metrics(iid):
             if k == 'host_swap_pct' and v is None:
                 v = latest.get('host_swap')
             if v is not None:
-                out[k] = v
+                out[k] = _screen_host_error(v) if k == 'host_error' else v
         if not out:                       # 快照里没有任何宿主字段，仍按「无数据」处理
             return None
         # 采样时刻（不是 overview 的请求时刻）：前端据此判断两帧是否同一次采集，

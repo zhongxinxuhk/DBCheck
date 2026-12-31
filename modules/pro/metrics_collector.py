@@ -405,6 +405,7 @@ class MetricsCollector:
         self._executor = RoundExecutor('metrics', max_workers=8)
         self._local_host_lock = threading.Lock()
         self._local_host_sample = None
+        self._last_host = {}
 
     @staticmethod
     def _jdbc_metrics_driver(inst, db_type):
@@ -1309,11 +1310,15 @@ class MetricsCollector:
         """
         try:
             host = self._collect_host(inst)
-            if host:
-                snapshot.update(host)
-                self._compute_host_rates(inst_id, snapshot, host)
         except Exception:
-            pass
+            host = _host_unavailable('宿主采集异常，请检查 SSH 配置')
+        if host:
+            # 远端输出不得覆盖数据库状态、实例编号或时间戳。
+            snapshot.update({k: v for k, v in host.items() if k.startswith('host_')})
+            try:
+                self._compute_host_rates(inst_id, snapshot, host)
+            except (TypeError, ValueError, OverflowError):
+                self._last_host.pop(inst_id, None)
 
     def _collect_host(self, inst: dict) -> dict:
         """采集目标机的宿主资源。
@@ -1334,6 +1339,8 @@ class MetricsCollector:
             手动测试 + 巡检任务叠加时瞬时压垮 sshd 的 MaxStartups。
         """
         ssh = self._resolve_ssh(inst)
+        if inst.get('ssh_enabled') and not ssh:
+            return _host_unavailable('未填写 SSH 主机')
         if ssh:
             host_lock = _get_ssh_host_lock(ssh['host'])
             if not _SSH_GLOBAL_SEM.acquire(timeout=5):
@@ -1345,15 +1352,14 @@ class MetricsCollector:
                     try:
                         remote = self._collect_host_via_ssh(ssh, inst)
                     except Exception as e:
-                        remote = _host_unavailable('采集异常: %s' % e)
-                        print(f"[metrics] SSH 采集异常 {ssh['host']}: {e}", flush=True)
+                        remote = _host_unavailable('SSH 采集异常，请检查配置')
+                        print(f"[metrics] SSH 采集异常: {type(e).__name__}", flush=True)
                 # remote 可能是：真实数据 / {'host_collector_source':'unavailable','host_error':...}
                 if remote and remote.get('host_collector_source') != 'unavailable':
                     return remote
                 # 即便 SSH 地址为回环地址，也可能是端口映射到另一台主机。
                 # 显式 SSH 失败时保留错误，禁止用中心机指标替代。
                 reason = (remote or {}).get('host_error') or 'SSH 远端无数据（连接失败或目标无产出）'
-                print(f"[metrics] {ssh['host']} 宿主采集不可用: {reason}", flush=True)
                 return _host_unavailable(reason)
             finally:
                 _SSH_GLOBAL_SEM.release()
@@ -1458,6 +1464,13 @@ class MetricsCollector:
                     frames = [line.partition(marker)[2] for line in out.splitlines() if marker in line]
                     if len(frames) == 1:
                         out = frames[0]
+                else:
+                    # Linux 登录脚本可能在指标前后打印非 UTF-8 公告。
+                    # 采集器只输出单行对象，拒绝含多个候选或截断的结果。
+                    frames = [line.strip() for line in out.splitlines()
+                              if line.lstrip().startswith(b'{')]
+                    if len(frames) == 1:
+                        out = frames[0]
                 data = json.loads(out.decode('utf-8-sig'))
             except (ValueError, UnicodeError):
                 return _host_unavailable('远端宿主脚本输出非有效 JSON' + ('：' + error if error else ''))
@@ -1491,12 +1504,13 @@ class MetricsCollector:
         sh_src = self._remote_shell_src()
         ebpf_flag = '1' if enable_ebpf else '0'
 
-        last_err = None
         for attempt in range(max_retries):
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             try:
-                client.connect(**kwargs)   # 连接阶段也在 try 内，失败必关
+                connected = False
+                client.connect(**kwargs)
+                connected = True
                 tp = client.get_transport()
                 if tp:
                     try:
@@ -1511,6 +1525,7 @@ class MetricsCollector:
                 # 并同时读取 stderr 以拿到真实诊断信息。脚本正文自带 %（如 shell 的 printf
                 # '%s'），仍用字符串相加而非 % 拼接，避免误当格式化符。
                 bootstrap = (
+                    "printf '\\n'; "
                     "SHBIN=$(command -v bash 2>/dev/null || command -v sh 2>/dev/null || true); "
                     "PYBIN=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true); "
                     "if [ -n \"$PYBIN\" ] && [ \"" + ebpf_flag + "\" = \"1\" ]; then "
@@ -1525,6 +1540,8 @@ class MetricsCollector:
                 script_to_run = py_src if (ebpf_flag == '1') else sh_src
                 is_windows = 'openssh_for_windows' in str(getattr(tp, 'remote_version', '')).lower()
                 if not is_windows:
+                    if not script_to_run:
+                        return _host_unavailable('宿主采集脚本缺失或不可读')
                     try:
                         host = self._run_host_script(client, bootstrap, script_to_run)
                     except (OSError, EOFError) as exc:
@@ -1533,6 +1550,8 @@ class MetricsCollector:
                         if isinstance(exc, TimeoutError) or not tp or not tp.is_active():
                             raise
                         host = _host_unavailable('POSIX 命令通道提前关闭')
+                    if host.get('host_error') in ('远端宿主采集超时', '远端宿主采集输出超限'):
+                        return host
                     if host.get('host_collector_source') not in (None, 'unavailable'):
                         if 'host_swap' in host:
                             host.setdefault('host_swap_pct', host['host_swap'])
@@ -1566,12 +1585,13 @@ class MetricsCollector:
                 windows = self._run_host_script(client, command, windows_script, timeout=15)
                 if windows.get('host_collector_source') == 'powershell':
                     return windows
-                reason = windows.get('host_error') or '未返回 Windows 指标'
                 if is_windows:
-                    return _host_unavailable(f"PowerShell: {reason}")
-                return _host_unavailable(f"{host.get('host_error') or 'POSIX 采集不可用'}；PowerShell: {reason}")
+                    return _host_unavailable('PowerShell 采集失败，请检查执行权限')
+                reason = host.get('host_error') or ''
+                if 'JSON' in reason:
+                    return _host_unavailable('宿主脚本输出格式异常')
+                return _host_unavailable('宿主脚本无数据，请检查命令权限及 /proc')
             except Exception as e:
-                last_err = e
                 msg = str(e)
                 # sshd MaxStartups 打满 / 瞬时拥塞：握手阶段即被丢（banner EOF），
                 # 属瞬时错误，退避重试一次通常可自愈；否则本轮放弃，交由下次 tick 再试。
@@ -1579,9 +1599,11 @@ class MetricsCollector:
                              or 'EOFError' in msg or 'EOF' in msg
                              or 'timed out' in msg.lower())
                 if not transient or attempt >= max_retries - 1:
-                    kind = '瞬时重试耗尽（sshd 瞬时拥塞）' if transient else '非瞬时错误'
-                    print(f"[metrics] SSH 采集失败 {ssh['host']}: {msg}（{kind}）", flush=True)
-                    return _host_unavailable('SSH 采集失败: %s（%s）' % (msg, kind))
+                    if isinstance(e, paramiko.AuthenticationException):
+                        return _host_unavailable('SSH 认证失败，请检查凭据和登录策略')
+                    if isinstance(e, TimeoutError) or 'timed out' in msg.lower():
+                        return _host_unavailable('SSH 采集超时' if connected else 'SSH 连接超时')
+                    return _host_unavailable('SSH 命令通道异常' if connected else 'SSH 连接或握手失败')
                 time.sleep(2)
                 continue
             finally:
@@ -1636,6 +1658,9 @@ class MetricsCollector:
 
     def _compute_host_rates(self, inst_id: str, snapshot: dict, host: dict):
         """对宿主机磁盘 IO 计数器做差分，得到吞吐（MB/s）与 await（ms/op）。"""
+        if host.get('host_collector_source') == 'unavailable' or 'host_disk_read_bytes' not in host:
+            self._last_host.pop(inst_id, None)
+            return
         prev = self._last_host.get(inst_id)
         now = time.time()
         if prev:
@@ -1778,6 +1803,8 @@ class MetricsCollector:
         if self._in_cooldown(inst_id):
             snapshot['available'] = False
             snapshot['status'] = 'cooldown'
+            if inst.get('ssh_enabled'):
+                self._attach_host(snapshot, inst_id, inst)
             return snapshot
 
         from modules.inspection.sql_safety import (
@@ -1786,10 +1813,8 @@ class MetricsCollector:
 
         try:
             with inspection_lease(inst, db_type, wait=0):
-                if not self._collect_database(inst, db_type, inst_id, snapshot):
-                    self._on_fail(inst_id)
-                    return snapshot
-                record_session_limit(inst, db_type, snapshot.get('error') or snapshot.get('deep_error'))
+                if self._collect_database(inst, db_type, inst_id, snapshot):
+                    record_session_limit(inst, db_type, snapshot.get('error') or snapshot.get('deep_error'))
         except DatabaseSessionDeferred as error:
             status = 'deferred' if isinstance(error, DatabaseSessionBusy) else 'unavailable'
             snapshot.update(available=False, status=status, error=str(error))

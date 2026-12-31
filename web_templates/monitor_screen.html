@@ -2380,7 +2380,7 @@ function renderSpark(iid){
   // 采集失败 / 异地未配 SSH 的实例四项指标皆空，不该用「趋势序列积累中」误导读者
   if (slot.hostAvailable === false || pts.length < 2){
     var waitTxt = slot.hostAvailable === false
-      ? hostSrcMeta('unavailable').txt : S.host_spark_wait;
+      ? (slot.hostReason || hostSrcMeta('unavailable').txt) : S.host_spark_wait;
     slot.chart.setOption({ graphic: [{ type: 'text', left: 'center', top: 'middle',
       style: { text: waitTxt, fill: C.tx2, fontSize: 10 } }] }, true);
     return;
@@ -2470,6 +2470,7 @@ function renderHostList(nodes){
     // 行 DOM 复用：只更新文本/配色，不重建节点——否则每行每次都新建 echarts 实例会泄漏
     var h = n.host_res || {};
     var m = hostSrcMeta(h.host_collector_source);
+    slot.hostReason = h.host_error || '';
     slot.hostAvailable = hostHasValues(h);   // 四项皆空时不显示「趋势序列积累中」
     // 不可用的行压成紧凑单行（.hrow-na），不参与迷你折线的剩余高度分配；
     // 采集恢复/失效时切换 class，renderSpark 会按新容器尺寸重算 ECharts。
