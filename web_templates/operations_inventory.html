@@ -446,7 +446,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
       #editor .field { min-width: 0; }
       #editor .field-title { font-weight: 600; }
       #editor .required-indicator { color: #a72835; margin-inline-start: 4px; }
-      #editor .field-hint { color: #5a6d81; font-size: 12px; line-height: 1.45; }
+      #editor .field-hint, #editor .ssh-test-hint { color: #5a6d81; font-size: 12px; line-height: 1.45; }
       #editor .field:has(input[type="checkbox"]) { align-self: center; align-items: start; }
       #editor .field:has(input[type="checkbox"]) input { order: -1; flex: none; margin: 2px 0 0; }
       .connection-aside { align-self: start; background: #f1f7fc; border-color: #d3e3ef; overflow-wrap: anywhere; }
@@ -459,6 +459,10 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
       .editor-status { white-space: pre-wrap; overflow-wrap: anywhere; color: #a42d39; }
       .editor-status[data-state="pending"] { color: #435c77; }
       .editor-status[data-state="success"] { color: #23643e; }
+      #ssh-result:not(:empty) { margin-top: 12px; padding: 12px; border: 1px solid #dce5ef; border-radius: 8px; line-height: 1.6; }
+      #ssh-result .ssh-step { display: grid; grid-template-columns: 8em 1fr; gap: 8px; margin-top: 6px; color: #244363; }
+      #ssh-result .ssh-pass { color: #23643e; }
+      #ssh-result .ssh-fail { color: #a42d39; }
       .editor-status:empty { display: none; }
       @media (max-width: 830px) {
         .connection-layout { grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -670,7 +674,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
                   </section>
                   <details id="ssh-connection" class="editor-block editor-options">
                     <summary>SSH 跳板与主机采集</summary>
-                    <p class="muted">直连数据库可跳过。仅需经过跳板时，选择“通过 SSH 隧道连接数据库”。</p>
+                    <p class="muted">勾选需要测试的功能。主机指标来自 SSH 登录的机器，若使用跳板机，请确认它是否为数据库所在主机。</p>
                     <div id="ssh-modes" class="grid"></div>
                     <div id="ssh-authentication" class="grid" hidden>
                       <label class="field" for="ssh-auth-method">
@@ -682,6 +686,13 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
                       </label>
                     </div>
                     <div id="ssh-fields" class="grid"></div>
+                    <div id="ssh-test-panel" hidden>
+                      <div class="editor-actions">
+                        <button type="button" id="test-draft-ssh" aria-controls="ssh-result">测试 SSH</button>
+                        <span class="ssh-test-hint">使用当前填写的配置，无需保存或联网下载工具。测试不执行 SQL。</span>
+                      </div>
+                      <div id="ssh-result" class="editor-status" role="status" aria-live="polite"></div>
+                    </div>
                   </details>
                   <details id="advanced-connection" class="editor-block editor-options">
                     <summary>驱动、加密与连接参数</summary>
@@ -911,8 +922,8 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
         password: ["输入数据库密码", ""],
         service_name: ["例如：ORCLPDB1", ""],
         tags: ["例如：生产, 核心业务", "用逗号隔开多个标签。"],
-        ssh_host: ["跳板机 IP 或域名", ""],
-        ssh_user: ["登录跳板机的账号", ""],
+        ssh_host: ["SSH 主机 IP 或域名", ""],
+        ssh_user: ["登录 SSH 主机的账号", ""],
         ssh_key_file: ["巡检服务可读取的私钥路径", ""],
         tls_ca_file: ["巡检服务可读取的 CA 文件路径", ""],
         tls_cert_key_file: ["巡检服务可读取的客户端证书文件路径", ""],
@@ -1256,6 +1267,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
         const useSsh = $("source-ssh_enabled").checked || $("source-ssh_tunnel").checked;
         const useKey = $("ssh-auth-method").value === "key";
         $("ssh-authentication").hidden = !useSsh;
+        $("ssh-test-panel").hidden = !canWrite || !useSsh;
         for (const key of sourceGroups["ssh-fields"]) sourceField(key).hidden = !useSsh;
         sourceField("ssh_password").hidden = !useSsh || useKey;
         sourceField("ssh_key_file").hidden = !useSsh || !useKey;
@@ -1436,8 +1448,78 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
             $("ssh-auth-method").value === "password") draft.ssh_key_file = "";
         return draft;
       }
+      let sshTest = null;
+      function resetSshTest() {
+        sshTest?.abort();
+        sshTest = null;
+        $("test-draft-ssh").disabled = false;
+        $("test-draft-ssh").textContent = "测试 SSH";
+        $("ssh-result").replaceChildren();
+        delete $("ssh-result").dataset.state;
+      }
+      async function testDraftSsh() {
+        if (sshTest) return;
+        resetSshTest();
+        const status = $("ssh-result");
+        const button = $("test-draft-ssh");
+        const draft = readDraft("source", true);
+        const useKey = $("ssh-auth-method").value === "key";
+        const keys = [...sourceGroups["ssh-modes"], "ssh_host", "ssh_port", "ssh_user",
+          ...(useKey ? ["ssh_key_file", "ssh_key_password"] : ["ssh_password"])];
+        if (draft.ssh_tunnel) keys.push("db_type", "host", "port");
+        for (const key of ["ssh_host", "ssh_port", "ssh_user", useKey ? "ssh_key_file" : "ssh_password"]) {
+          const field = $("source-" + key);
+          if (!field.value.trim() || !field.validity.valid) {
+            status.textContent = key === "ssh_port" ? "SSH 端口应为 1 到 65535 的整数。" :
+              "请填写" + sourceField(key).querySelector(".field-title").firstChild.textContent + "。";
+            field.focus();
+            return;
+          }
+        }
+        const controller = new AbortController();
+        sshTest = controller;
+        button.disabled = true;
+        button.textContent = "测试中…";
+        status.dataset.state = "pending";
+        status.textContent = "正在检查 SSH 端口和登录" +
+          (draft.ssh_tunnel ? "、数据库端口转发" : "") + (draft.ssh_enabled ? "、主机资源采集" : "") + "…";
+        const timeout = setTimeout(() => controller.abort(), 120000);
+        try {
+          const result = await api("/api/operations/inventory/test-ssh", {
+            method: "POST", signal: controller.signal,
+            body: JSON.stringify(Object.fromEntries(keys.map(key => [key, draft[key]]))),
+          });
+          if (sshTest !== controller) return;
+          status.dataset.state = result.passed ? "success" : "error";
+          status.textContent = result.passed ? "所选检查已通过，配置尚未保存。" : "测试未全部通过，请核对以下结果后重试。";
+          for (const step of result.steps) {
+            const row = document.createElement("div");
+            row.className = "ssh-step";
+            const label = document.createElement("strong");
+            label.className = step.passed ? "ssh-pass" : "ssh-fail";
+            label.textContent = (step.passed ? "✓ " : "× ") + step.stage;
+            const detail = document.createElement("span");
+            detail.textContent = step.message;
+            row.append(label, detail);
+            status.append(row);
+          }
+        } catch (error) {
+          if (sshTest !== controller) return;
+          status.dataset.state = "error";
+          status.textContent = controller.signal.aborted ? "等待测试结果超时，请稍后重试。" :
+            "SSH 测试未完成 · " + error.message;
+        } finally {
+          clearTimeout(timeout);
+          if (sshTest === controller) {
+            sshTest = null;
+            button.disabled = false;
+            button.textContent = "重新测试 SSH";
+          }
+        }
+      }
       let connectionTest = null;
       function resetConnectionTest() {
+        resetSshTest();
         connectionTest?.abort();
         connectionTest = null;
         $("test-draft-connection").disabled = false;
@@ -1941,6 +2023,7 @@ SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0 -->
         button.setAttribute("aria-pressed", String(visible));
         button.textContent = visible ? "隐藏数据库密码" : "显示数据库密码";
       };
+      $("test-draft-ssh").onclick = testDraftSsh;
       $("test-draft-connection").onclick = testDraftConnection;
       $("ssh-auth-method").onchange = () => {
         updateConnectionFields();

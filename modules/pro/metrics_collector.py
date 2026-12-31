@@ -390,7 +390,216 @@ def _host_unavailable(reason: str) -> dict:
     """构造“宿主资源不可用”的结果 dict，携带原因，便于前端直接展示。"""
     return {'host_collector_source': 'unavailable', 'host_error': str(reason or '未知原因')}
 
-class MetricsCollector:
+class SSHHostSampler:
+    """定时采集和保存前测试共用的只读脚本，调用者管理 SSH 会话。"""
+
+    def _remote_script_src(self) -> str:
+        """读取远端 Python 采集脚本源码（缓存），用于 SSH 内联执行。"""
+        src = getattr(self, '_rhs_src', None)
+        if src is None:
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             'remote_host_collector.py')
+            try:
+                with open(p, 'r', encoding='utf-8') as f:
+                    src = f.read()
+            except Exception:
+                src = ''
+            self._rhs_src = src
+        return src
+
+    def _remote_shell_src(self) -> str:
+        """读取纯 Shell(/proc) 远端采集脚本源码（缓存），用于 SSH 内联执行（目标机零依赖）。"""
+        src = getattr(self, '_rhs_sh_src', None)
+        if src is None:
+            p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                             'remote_host_shell.sh')
+            try:
+                with open(p, 'r', encoding='utf-8') as f:
+                    src = f.read()
+            except Exception:
+                src = ''
+            self._rhs_sh_src = src
+        return src
+
+    @staticmethod
+    def _run_host_script(client, command, script, timeout=12):
+        # OpenSSH for Windows can spend ~20s provisioning the first login profile.
+        # Bound channel setup separately from the script and output deadlines.
+        powershell = command.startswith(('powershell.exe ', 'pwsh.exe '))
+        opening = max(30, timeout) if powershell else timeout
+        stdin, stdout, _ = client.exec_command(command, timeout=opening)
+        channel = stdout.channel
+        try:
+            channel.settimeout(timeout)
+            stdin.write(script)
+            stdin.flush()
+            channel.shutdown_write()
+            out, err = bytearray(), bytearray()
+            deadline = time.monotonic() + timeout
+            while True:
+                if time.monotonic() >= deadline:
+                    return _host_unavailable('远端宿主采集超时')
+                if channel.recv_ready():
+                    out.extend(channel.recv(4096))
+                    if len(out) > 256 * 1024:
+                        return _host_unavailable('远端宿主采集输出超限')
+                elif channel.recv_stderr_ready():
+                    chunk = channel.recv_stderr(4096)
+                    if len(err) < 1024:
+                        err.extend(chunk[:1024 - len(err)])
+                elif channel.exit_status_ready():
+                    break
+                else:
+                    time.sleep(0.025)
+
+            try:
+                error = err.decode('utf-8-sig').strip()
+            except UnicodeDecodeError:
+                error = err.decode('gb18030', errors='replace').strip()
+            error = ' '.join(error.split())[:200]
+            status = channel.recv_exit_status()
+            if powershell and status in (127, 9009):
+                return _host_unavailable('PowerShell 命令不存在')
+            if status != 0 or not out:
+                return _host_unavailable(error[:200] or '远端宿主脚本未产出数据')
+            try:
+                if powershell:
+                    # Ignore login banners only when the launcher marked a unique payload.
+                    marker = b'DBPULSE_JSON:'
+                    frames = [line.partition(marker)[2] for line in out.splitlines() if marker in line]
+                    if len(frames) == 1:
+                        out = frames[0]
+                        # Legacy launchers wrote JSON directly. New frames keep
+                        # localized service names independent of console encoding.
+                        if out.startswith(b'B64:'):
+                            out = base64.b64decode(out[4:].strip(), validate=True)
+                    elif frames:
+                        return _host_unavailable('PowerShell 返回多个 JSON 数据帧')
+                else:
+                    # Linux 登录脚本可能在指标前后打印非 UTF-8 公告。
+                    # 采集器只输出单行对象，拒绝含多个候选或截断的结果。
+                    frames = [line.strip() for line in out.splitlines()
+                              if line.lstrip().startswith(b'{')]
+                    if len(frames) == 1:
+                        out = frames[0]
+                data = json.loads(out.decode('utf-8-sig'))
+            except (ValueError, UnicodeError):
+                return _host_unavailable('远端宿主脚本输出非有效 JSON' + ('：' + error if error else ''))
+            return data if isinstance(data, dict) else _host_unavailable('远端宿主脚本未返回 JSON 对象')
+        finally:
+            channel.close()
+
+    def sample_ssh_host(self, client, inst=None):
+        tp = client.get_transport()
+        # 默认走纯 Shell(/proc) 采集：目标机零依赖（无需 Python/psutil）。
+        # 仅当实例显式 host_ebpf=True 且目标机装有 Python 时，才走 Python+eBPF 路径。
+        enable_ebpf = bool(inst.get('host_ebpf')) if inst else False
+        py_src = self._remote_script_src()
+        sh_src = self._remote_shell_src()
+        ebpf_flag = '1' if enable_ebpf else '0'
+
+        # bootstrap（纯 POSIX、无 heredoc）：只做解释器探测与转发。
+        # 原实现把整份远端脚本作为「内嵌 heredoc」塞进一条长 cmd，在不同登录
+        # shell（bash/dash/tcsh）下行为脆弱、脚本常整段不执行 → 无 stdout；
+        # 且从不读 stderr，远端真实报错完全不可见。现改为「bootstrap 探解释器 +
+        # 经 stdin 喂脚本」（这正是 "$SHBIN" -s / python - 已期望的：从 stdin 读脚本），
+        # 并同时读取 stderr 以拿到真实诊断信息。脚本正文自带 %（如 shell 的 printf
+        # '%s'），仍用字符串相加而非 % 拼接，避免误当格式化符。
+        bootstrap = (
+            "printf '\\n'; "
+            "SHBIN=$(command -v bash 2>/dev/null || command -v sh 2>/dev/null || true); "
+            "PYBIN=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true); "
+            "if [ -n \"$PYBIN\" ] && [ \"" + ebpf_flag + "\" = \"1\" ]; then "
+            "  \"$PYBIN\" - --window 0.5 --max-time 8; "
+            "elif [ -n \"$SHBIN\" ]; then "
+            "  LC_ALL=C \"$SHBIN\" -s; "
+            "else "
+            "  echo 'DBCheck: no bash/sh/python interpreter found on target'; exit 3; "
+            "fi"
+        )
+        # 按 ebpf_flag 选择要经 stdin 喂给远端的脚本（bootstrap 已按同标志选解释器）。
+        script_to_run = py_src if (ebpf_flag == '1') else sh_src
+        banner = str(getattr(tp, 'remote_version', ''))
+        is_windows = bool(re.search(
+            r'(?<![a-z0-9])(?:openssh[-_ ]+(?:for[-_ ]+)?(?:windows|win32|win64)|'
+            r'(?:windows|win32|win64)[-_ ]+openssh)(?![a-z])', banner, re.I))
+        if not is_windows:
+            if not script_to_run:
+                return _host_unavailable('宿主采集脚本缺失或不可读')
+            try:
+                host = self._run_host_script(client, bootstrap, script_to_run)
+            except (OSError, EOFError) as exc:
+                # A non-POSIX shell may close stdin before the script is sent.
+                # Only try another channel on a still-live SSH transport.
+                if isinstance(exc, TimeoutError) or not tp or not tp.is_active():
+                    raise
+                host = _host_unavailable('POSIX 命令通道提前关闭')
+            if host.get('host_error') in ('远端宿主采集超时', '远端宿主采集输出超限'):
+                return host
+            if host.get('host_collector_source') not in (None, 'unavailable'):
+                if 'host_swap' in host:
+                    host.setdefault('host_swap_pct', host['host_swap'])
+                return host
+
+        from pathlib import Path
+        try:
+            windows_script = Path(__file__).with_name('remote_host_windows.ps1').read_text(encoding='ascii')
+        except OSError:
+            return _host_unavailable('Windows 宿主采集脚本缺失或不可读') if is_windows else host
+        # Keep the command independent of cmd/PowerShell quoting. Write the
+        # compact JSON directly without PowerShell host formatting.
+        launcher = (
+            '$ErrorActionPreference="Stop"; '
+            # Windows OpenSSH can keep stdin open after SSH EOF. Consume
+            # exactly the bundled ASCII script and reject a short frame.
+            f'$size={len(windows_script)}; '
+            '$stream=[Console]::OpenStandardInput(); '
+            '$buf=New-Object byte[] $size; $pos=0; '
+            'while ($pos -lt $size) { '
+            '$n=$stream.Read($buf,$pos,($size-$pos)); '
+            'if ($n -le 0) { exit 2 }; $pos+=$n }; '
+            '$source=[Text.Encoding]::ASCII.GetString($buf); '
+            '$result = & ([scriptblock]::Create($source)); '
+            'if ($result -isnot [string]) { exit 3 }; '
+            '$payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($result)); '
+            '[Console]::WriteLine("DBPULSE_JSON:B64:" + $payload)'
+        )
+        encoded = base64.b64encode(launcher.encode('utf-16-le')).decode('ascii')
+        args = ' -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + encoded
+        # Reuse the authenticated session. Only try PowerShell 7 if the
+        # legacy executable is missing or its channel closed on launch.
+        for exe in ('powershell.exe', 'pwsh.exe'):
+            try:
+                windows = self._run_host_script(client, exe + args, windows_script, timeout=15)
+            except (OSError, EOFError) as exc:
+                if isinstance(exc, TimeoutError) or not tp or not tp.is_active():
+                    raise
+                if is_windows and exe == 'powershell.exe':
+                    continue
+                windows = _host_unavailable('PowerShell 命令通道提前关闭')
+            if windows.get('host_collector_source') == 'powershell':
+                return windows
+            message = str(windows.get('host_error') or '')
+            missing = ('PowerShell 命令不存在' in message or
+                       (exe in message.lower() and any(x in message.lower() for x in (
+                           'not recognized', 'not found', 'commandnotfound', '不是内部', '无法将', '无法识别'))))
+            if not missing:
+                break
+        if message in ('远端宿主采集超时', '远端宿主采集输出超限'):
+            return _host_unavailable(message)
+        if 'Win32_OperatingSystem' in message:
+            return _host_unavailable('Windows 内存不可读，请检查 CIM/WMI 权限')
+        if is_windows:
+            if missing:
+                return _host_unavailable('Windows 未找到 PowerShell，请检查 PATH')
+            return _host_unavailable('PowerShell 采集失败，请检查执行权限')
+        reason = host.get('host_error') or ''
+        if 'JSON' in reason:
+            return _host_unavailable('宿主脚本输出格式异常')
+        return _host_unavailable('宿主脚本无数据，请检查命令权限及 /proc')
+
+
+class MetricsCollector(SSHHostSampler):
     def __init__(self, socketio=None, db_path: str = None, interval: int = DEFAULT_INTERVAL):
         if db_path is None:
             from modules.monitor.report_samples import metrics_database
@@ -1393,102 +1602,6 @@ class MetricsCollector:
             'key_password': inst.get('ssh_key_password') or '',
         }
 
-    def _remote_script_src(self) -> str:
-        """读取远端 Python 采集脚本源码（缓存），用于 SSH 内联执行。"""
-        src = getattr(self, '_rhs_src', None)
-        if src is None:
-            p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             'remote_host_collector.py')
-            try:
-                with open(p, 'r', encoding='utf-8') as f:
-                    src = f.read()
-            except Exception:
-                src = ''
-            self._rhs_src = src
-        return src
-
-    def _remote_shell_src(self) -> str:
-        """读取纯 Shell(/proc) 远端采集脚本源码（缓存），用于 SSH 内联执行（目标机零依赖）。"""
-        src = getattr(self, '_rhs_sh_src', None)
-        if src is None:
-            p = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                             'remote_host_shell.sh')
-            try:
-                with open(p, 'r', encoding='utf-8') as f:
-                    src = f.read()
-            except Exception:
-                src = ''
-            self._rhs_sh_src = src
-        return src
-
-    @staticmethod
-    def _run_host_script(client, command, script, timeout=12):
-        # OpenSSH for Windows can spend ~20s provisioning the first login profile.
-        # Bound channel setup separately from the script and output deadlines.
-        powershell = command.startswith(('powershell.exe ', 'pwsh.exe '))
-        opening = max(30, timeout) if powershell else timeout
-        stdin, stdout, _ = client.exec_command(command, timeout=opening)
-        channel = stdout.channel
-        try:
-            channel.settimeout(timeout)
-            stdin.write(script)
-            stdin.flush()
-            channel.shutdown_write()
-            out, err = bytearray(), bytearray()
-            deadline = time.monotonic() + timeout
-            while True:
-                if time.monotonic() >= deadline:
-                    return _host_unavailable('远端宿主采集超时')
-                if channel.recv_ready():
-                    out.extend(channel.recv(4096))
-                    if len(out) > 256 * 1024:
-                        return _host_unavailable('远端宿主采集输出超限')
-                elif channel.recv_stderr_ready():
-                    chunk = channel.recv_stderr(4096)
-                    if len(err) < 1024:
-                        err.extend(chunk[:1024 - len(err)])
-                elif channel.exit_status_ready():
-                    break
-                else:
-                    time.sleep(0.025)
-
-            try:
-                error = err.decode('utf-8-sig').strip()
-            except UnicodeDecodeError:
-                error = err.decode('gb18030', errors='replace').strip()
-            error = ' '.join(error.split())[:200]
-            status = channel.recv_exit_status()
-            if powershell and status in (127, 9009):
-                return _host_unavailable('PowerShell 命令不存在')
-            if status != 0 or not out:
-                return _host_unavailable(error[:200] or '远端宿主脚本未产出数据')
-            try:
-                if powershell:
-                    # Ignore login banners only when the launcher marked a unique payload.
-                    marker = b'DBPULSE_JSON:'
-                    frames = [line.partition(marker)[2] for line in out.splitlines() if marker in line]
-                    if len(frames) == 1:
-                        out = frames[0]
-                        # Legacy launchers wrote JSON directly. New frames keep
-                        # localized service names independent of console encoding.
-                        if out.startswith(b'B64:'):
-                            out = base64.b64decode(out[4:].strip(), validate=True)
-                    elif frames:
-                        return _host_unavailable('PowerShell 返回多个 JSON 数据帧')
-                else:
-                    # Linux 登录脚本可能在指标前后打印非 UTF-8 公告。
-                    # 采集器只输出单行对象，拒绝含多个候选或截断的结果。
-                    frames = [line.strip() for line in out.splitlines()
-                              if line.lstrip().startswith(b'{')]
-                    if len(frames) == 1:
-                        out = frames[0]
-                data = json.loads(out.decode('utf-8-sig'))
-            except (ValueError, UnicodeError):
-                return _host_unavailable('远端宿主脚本输出非有效 JSON' + ('：' + error if error else ''))
-            return data if isinstance(data, dict) else _host_unavailable('远端宿主脚本未返回 JSON 对象')
-        finally:
-            channel.close()
-
     def _collect_host_via_ssh(self, ssh: dict, inst: dict = None, max_retries: int = 2) -> dict:
         """SSH 到目标机，内联执行远端采集脚本，解析 JSON 返回。
 
@@ -1508,13 +1621,6 @@ class MetricsCollector:
         from modules.ssh import host_connect_kwargs
         kwargs = host_connect_kwargs(ssh['host'], ssh['port'], ssh['user'], ssh.get('password'),
                                      ssh.get('key_file'), ssh.get('key_password'))
-        # 默认走纯 Shell(/proc) 采集：目标机零依赖（无需 Python/psutil）。
-        # 仅当实例显式 host_ebpf=True 且目标机装有 Python 时，才走 Python+eBPF 路径。
-        enable_ebpf = bool(inst.get('host_ebpf')) if inst else False
-        py_src = self._remote_script_src()
-        sh_src = self._remote_shell_src()
-        ebpf_flag = '1' if enable_ebpf else '0'
-
         for attempt in range(max_retries):
             client = paramiko.SSHClient()
             client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
@@ -1528,105 +1634,7 @@ class MetricsCollector:
                         tp.set_keepalive(15)
                     except Exception:
                         pass
-                # bootstrap（纯 POSIX、无 heredoc）：只做解释器探测与转发。
-                # 原实现把整份远端脚本作为「内嵌 heredoc」塞进一条长 cmd，在不同登录
-                # shell（bash/dash/tcsh）下行为脆弱、脚本常整段不执行 → 无 stdout；
-                # 且从不读 stderr，远端真实报错完全不可见。现改为「bootstrap 探解释器 +
-                # 经 stdin 喂脚本」（这正是 "$SHBIN" -s / python - 已期望的：从 stdin 读脚本），
-                # 并同时读取 stderr 以拿到真实诊断信息。脚本正文自带 %（如 shell 的 printf
-                # '%s'），仍用字符串相加而非 % 拼接，避免误当格式化符。
-                bootstrap = (
-                    "printf '\\n'; "
-                    "SHBIN=$(command -v bash 2>/dev/null || command -v sh 2>/dev/null || true); "
-                    "PYBIN=$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true); "
-                    "if [ -n \"$PYBIN\" ] && [ \"" + ebpf_flag + "\" = \"1\" ]; then "
-                    "  \"$PYBIN\" - --window 0.5 --max-time 8; "
-                    "elif [ -n \"$SHBIN\" ]; then "
-                    "  LC_ALL=C \"$SHBIN\" -s; "
-                    "else "
-                    "  echo 'DBCheck: no bash/sh/python interpreter found on target'; exit 3; "
-                    "fi"
-                )
-                # 按 ebpf_flag 选择要经 stdin 喂给远端的脚本（bootstrap 已按同标志选解释器）。
-                script_to_run = py_src if (ebpf_flag == '1') else sh_src
-                banner = str(getattr(tp, 'remote_version', ''))
-                is_windows = bool(re.search(
-                    r'(?<![a-z0-9])(?:openssh[-_ ]+(?:for[-_ ]+)?(?:windows|win32|win64)|'
-                    r'(?:windows|win32|win64)[-_ ]+openssh)(?![a-z])', banner, re.I))
-                if not is_windows:
-                    if not script_to_run:
-                        return _host_unavailable('宿主采集脚本缺失或不可读')
-                    try:
-                        host = self._run_host_script(client, bootstrap, script_to_run)
-                    except (OSError, EOFError) as exc:
-                        # A non-POSIX shell may close stdin before the script is sent.
-                        # Only try another channel on a still-live SSH transport.
-                        if isinstance(exc, TimeoutError) or not tp or not tp.is_active():
-                            raise
-                        host = _host_unavailable('POSIX 命令通道提前关闭')
-                    if host.get('host_error') in ('远端宿主采集超时', '远端宿主采集输出超限'):
-                        return host
-                    if host.get('host_collector_source') not in (None, 'unavailable'):
-                        if 'host_swap' in host:
-                            host.setdefault('host_swap_pct', host['host_swap'])
-                        return host
-
-                from pathlib import Path
-                try:
-                    windows_script = Path(__file__).with_name('remote_host_windows.ps1').read_text(encoding='ascii')
-                except OSError:
-                    return _host_unavailable('Windows 宿主采集脚本缺失或不可读') if is_windows else host
-                # Keep the command independent of cmd/PowerShell quoting. Write the
-                # compact JSON directly without PowerShell host formatting.
-                launcher = (
-                    '$ErrorActionPreference="Stop"; '
-                    # Windows OpenSSH can keep stdin open after SSH EOF. Consume
-                    # exactly the bundled ASCII script and reject a short frame.
-                    f'$size={len(windows_script)}; '
-                    '$stream=[Console]::OpenStandardInput(); '
-                    '$buf=New-Object byte[] $size; $pos=0; '
-                    'while ($pos -lt $size) { '
-                    '$n=$stream.Read($buf,$pos,($size-$pos)); '
-                    'if ($n -le 0) { exit 2 }; $pos+=$n }; '
-                    '$source=[Text.Encoding]::ASCII.GetString($buf); '
-                    '$result = & ([scriptblock]::Create($source)); '
-                    'if ($result -isnot [string]) { exit 3 }; '
-                    '$payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($result)); '
-                    '[Console]::WriteLine("DBPULSE_JSON:B64:" + $payload)'
-                )
-                encoded = base64.b64encode(launcher.encode('utf-16-le')).decode('ascii')
-                args = ' -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + encoded
-                # Reuse the authenticated session. Only try PowerShell 7 if the
-                # legacy executable is missing or its channel closed on launch.
-                for exe in ('powershell.exe', 'pwsh.exe'):
-                    try:
-                        windows = self._run_host_script(client, exe + args, windows_script, timeout=15)
-                    except (OSError, EOFError) as exc:
-                        if isinstance(exc, TimeoutError) or not tp or not tp.is_active():
-                            raise
-                        if is_windows and exe == 'powershell.exe':
-                            continue
-                        windows = _host_unavailable('PowerShell 命令通道提前关闭')
-                    if windows.get('host_collector_source') == 'powershell':
-                        return windows
-                    message = str(windows.get('host_error') or '')
-                    missing = ('PowerShell 命令不存在' in message or
-                               (exe in message.lower() and any(x in message.lower() for x in (
-                                   'not recognized', 'not found', 'commandnotfound', '不是内部', '无法将', '无法识别'))))
-                    if not missing:
-                        break
-                if message in ('远端宿主采集超时', '远端宿主采集输出超限'):
-                    return _host_unavailable(message)
-                if 'Win32_OperatingSystem' in message:
-                    return _host_unavailable('Windows 内存不可读，请检查 CIM/WMI 权限')
-                if is_windows:
-                    if missing:
-                        return _host_unavailable('Windows 未找到 PowerShell，请检查 PATH')
-                    return _host_unavailable('PowerShell 采集失败，请检查执行权限')
-                reason = host.get('host_error') or ''
-                if 'JSON' in reason:
-                    return _host_unavailable('宿主脚本输出格式异常')
-                return _host_unavailable('宿主脚本无数据，请检查命令权限及 /proc')
+                return self.sample_ssh_host(client, inst)
             except Exception as e:
                 msg = str(e)
                 # sshd MaxStartups 打满 / 瞬时拥塞：握手阶段即被丢（banner EOF），
