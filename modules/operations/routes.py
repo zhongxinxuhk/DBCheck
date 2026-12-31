@@ -593,6 +593,20 @@ def inventory_import_apply():
     return jsonify(ok=True, **result)
 
 
+@bp.route("/api/operations/inventory/test-ssh", methods=["POST"])
+def inventory_test_ssh():
+    actor(write=True)
+    from .ssh_preflight import check_ssh
+
+    try:
+        steps = check_ssh(body())
+    except ImportError:
+        return jsonify(ok=False, error="巡检服务缺少 SSH 组件，请检查安装包。"), 503
+    response = jsonify(ok=True, passed=all(step["passed"] for step in steps), steps=steps)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @bp.route("/api/operations/inventory/<iid>/test-connection", methods=["POST"])
 def inventory_test_connection(iid):
     principal = actor(write=True)
