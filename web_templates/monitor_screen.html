@@ -220,6 +220,8 @@ Author: sec.hn.cn  (X.U zx) - https://github.com/zhongxinxuhk/DBCheck
                  text-overflow: ellipsis; white-space: nowrap; }
   .hrow .hval { font-size: 10.5px; text-align: right; font-variant-numeric: tabular-nums;
                 white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .hrow .hdisk { font-size: 10.5px; color: var(--tx); line-height: 18px; }
+  .hrow:has(.hdisk:not(:empty)) { min-height: 90px; }
   .hspark { flex: 1 1 0; min-height: 46px; height: auto; width: 100%; }
   /* 采集失败 / 异地未配 SSH 的实例没有折线可画：压成「数值行 + 一行提示」的
      紧凑单行，不参与剩余高度分配，把空间全让给真正有数据的实例。
@@ -2270,7 +2272,7 @@ function hostSparkId(iid){ return 'host-spark-' + iid; }
 /** 该帧是否真的采到了宿主指标（unavailable / 四项皆空时只有来源与错误说明）。 */
 function hostHasValues(h){
   if (!h) return false;
-  return ['host_cpu', 'host_mem', 'host_swap_pct', 'host_load1'].some(function(k){
+  return ['host_cpu', 'host_mem', 'host_swap_pct', 'host_load1', 'host_disk_max_pct', 'host_disk_read_mb_s', 'host_disk_write_mb_s'].some(function(k){
     return h[k] !== null && h[k] !== undefined;
   });
 }
@@ -2455,6 +2457,7 @@ function renderHostList(nodes){
           '<div class="hval hv-cpu"></div><div class="hval hv-mem"></div>' +
           '<div class="hval hv-swap"></div><div class="hval hv-load"></div>' +
           '<div class="hbadge"></div></div>' +
+        '<div class="hdisk"></div>' +
         '<div class="hspark" id="' + hostSparkId(n.id) + '"></div>';
       el.appendChild(row);
       slot = hostRowEls[n.id] = {
@@ -2463,6 +2466,7 @@ function renderHostList(nodes){
         valEls: { cpu: row.querySelector('.hv-cpu'), mem: row.querySelector('.hv-mem'),
                   swap: row.querySelector('.hv-swap'), load1: row.querySelector('.hv-load') },
         badgeEl: row.querySelector('.hbadge'),
+        diskEl: row.querySelector('.hdisk'),
         sparkEl: row.querySelector('.hspark'),
         chart: null
       };
@@ -2471,6 +2475,16 @@ function renderHostList(nodes){
     var h = n.host_res || {};
     var m = hostSrcMeta(h.host_collector_source);
     slot.hostReason = h.host_error || '';
+    var disk = [];
+    if (h.host_collector_source === 'powershell') {
+      if (Number.isFinite(h.host_disk_max_pct))
+        disk.push({{ ('固定盘最高使用率' if is_zh else 'Peak volume usage') | tojson }} + ' ' + h.host_disk_max_pct + '%');
+      if (Number.isFinite(h.host_disk_read_mb_s))
+        disk.push({{ ('读' if is_zh else 'Read') | tojson }} + ' ' + h.host_disk_read_mb_s + ' MiB/s');
+      if (Number.isFinite(h.host_disk_write_mb_s))
+        disk.push({{ ('写' if is_zh else 'Write') | tojson }} + ' ' + h.host_disk_write_mb_s + ' MiB/s');
+    }
+    slot.diskEl.textContent = disk.join(' · ');
     slot.hostAvailable = hostHasValues(h);   // 四项皆空时不显示「趋势序列积累中」
     // 不可用的行压成紧凑单行（.hrow-na），不参与迷你折线的剩余高度分配；
     // 采集恢复/失效时切换 class，renderSpark 会按新容器尺寸重算 ECharts。

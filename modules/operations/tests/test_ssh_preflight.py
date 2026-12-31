@@ -115,3 +115,26 @@ def test_busy_host_releases_slot(env, monkeypatch):
     assert not env.client.post(URL, json=DATA).json["passed"]
     sem.release.assert_called_once()
     env.connect.assert_not_called()
+
+
+def test_windows_native_core_metrics_without_wmi(env):
+    env.sample.return_value = dict(host_collector_source="powershell", host_wmi_available=False,
+                                   host_cpu=0, host_mem=18, host_disk_max_pct=80.5)
+    result = env.client.post(URL, json=DATA).json
+    detail = result["steps"][-1]["message"]
+    assert result["passed"] and "CPU 0%" in detail and "内存 18%" in detail
+    assert "固定盘最高使用率 80.5%" in detail and "WMI 不可用" in detail
+    assert "磁盘读写速率不可用" in detail and "分页文件使用率不可用" in detail
+    env.sample.return_value.update(host_disk_read_mb_s=0, host_disk_write_mb_s=2.1)
+    detail = env.client.post(URL, json=DATA).json["steps"][-1]["message"]
+    assert "读 0 MiB/s" in detail and "写 2.1 MiB/s" in detail
+    assert "磁盘读写速率不可用" not in detail
+
+
+def test_windows_disk_survives_unreadable_memory(env):
+    env.sample.return_value = dict(host_collector_source="powershell", host_wmi_available=False,
+                                   host_disk_max_pct=0)
+    result = env.client.post(URL, json=DATA).json
+    message = result["steps"][-1]["message"]
+    assert not result["passed"] and "固定盘最高使用率 0%" in message
+    assert "未读取到CPU、内存" in message and "内存 0%" not in message

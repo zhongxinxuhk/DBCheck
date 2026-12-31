@@ -89,3 +89,15 @@ jobs:
             if (Test-Path $backup) { Move-Item $backup $file -Force }
             if ($wasRunning) { Start-Service sshd }
           }
+      - name: Verify native counters with CIM disabled in the test process
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Get-CimInstance { throw 'CIM disabled in fixture' }
+          function Get-WmiObject { throw 'WMI disabled in fixture' }
+          $sample = & ./modules/pro/remote_host_windows.ps1 | ConvertFrom-Json
+          if ($sample.host_wmi_available -ne $false) { throw 'Unexpected WMI data' }
+          foreach ($metric in 'host_cpu','host_mem','host_disk_max_pct','host_disk_read_mb_s','host_disk_write_mb_s') {
+            if ($null -eq $sample.$metric -or $sample.$metric -lt 0) { throw "Missing native counter $metric" }
+            Write-Output "Native $metric = $($sample.$metric)"
+          }

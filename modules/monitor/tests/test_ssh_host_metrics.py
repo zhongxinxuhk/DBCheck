@@ -141,3 +141,22 @@ def test_windows_denied_memory_safe_diagnostic(collector, monkeypatch):
     assert 'CIM/WMI' in screen_metrics._screen_host_error(result['host_error'])
     assert 'private' not in str(result)
     collector._run_host_script.assert_called_once()
+
+
+def test_native_rates_preserved_in_monitor_and_report(collector):
+    from datetime import datetime
+    from modules.monitor import report_samples
+
+    collector._collect_host = Mock(return_value=dict(
+        host_collector_source="powershell", host_wmi_available=False, host_cpu=0,
+        host_mem=18, host_disk_max_pct=82, host_disk_read_mb_s=0, host_disk_write_mb_s=3.5))
+    snapshot = {}
+    collector._attach_host(snapshot, "demo", SOURCE)
+    collector.store.save_snapshot("demo", datetime.now().isoformat(), snapshot)
+    row = screen_metrics._read_host_metrics("demo")
+    assert row["host_disk_max_pct"] == 82 and row["host_wmi_available"] is False
+    assert row["host_disk_read_mb_s"] == 0 and row["host_disk_write_mb_s"] == 3.5
+    assert "host_swap_pct" not in row
+    report = report_samples._row(datetime.now(), snapshot)
+    assert report["宿主来源"] == "powershell" and report["宿主固定盘最高使用率（%）"] == 82
+    assert report["宿主磁盘读（MiB/s）"] == 0 and report["宿主交换空间（%）"] is None
