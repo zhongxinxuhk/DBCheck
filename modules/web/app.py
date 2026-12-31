@@ -9006,6 +9006,8 @@ def _call_llm_ollama(cfg: dict, prompt: str, system: str, timeout: int, stream_c
         import urllib.request
         import http.client
 
+        from modules.web.chat_response import VisibleText
+        visible = VisibleText()
         opener = _ollama_no_proxy_opener()
         if stream_callback:
             parsed_url = urllib.parse.urlparse(url)
@@ -9031,13 +9033,16 @@ def _call_llm_ollama(cfg: dict, prompt: str, system: str, timeout: int, stream_c
                     try:
                         jdata = json.loads(line)
                         if 'response' in jdata:
-                            ct = jdata['response']
+                            ct = visible.feed(jdata['response'])
                             if ct:
                                 full_response += ct
                                 stream_callback(ct)
                         if jdata.get('done', False):
+                            tail = visible.feed('', final=True)
+                            if tail:
+                                stream_callback(tail)
                             conn.close()
-                            return full_response.strip()
+                            return (full_response + tail).strip()
                     except json.JSONDecodeError:
                         pass
             conn.close()
@@ -9050,7 +9055,7 @@ def _call_llm_ollama(cfg: dict, prompt: str, system: str, timeout: int, stream_c
                                         headers={'Content-Type': 'application/json'})
             with opener.open(req, timeout=timeout) as resp:
                 result = json.loads(resp.read().decode('utf-8'))
-                return result.get('response', '').strip()
+                return visible.feed(result.get('response', ''), final=True).strip()
     except Exception as e:
         return f'[Ollama 调用失败: {e}]'
 
@@ -9120,6 +9125,9 @@ def _clear_chat_session(session_id: str):
     避免清空对话后旧票据仍可被重放执行。
     """
     _chat_sessions.pop(session_id, None)
+    from flask import has_request_context, session
+    if has_request_context() and session.get('chat_inventory', {}).get('session') == session_id:
+        session.pop('chat_inventory', None)
     try:
         from modules.core import task_consent as _tc
         _tc.clear_session(session_id)
@@ -9886,16 +9894,8 @@ def _detect_platform_type_filter(msg):
     return None, None
 
 
-def _try_platform_query(message):
-    """平台数据查询意图：用户想查询平台自身的数据（数据源/实例列表等）。
-
-    命中规则：同时包含「目标词（数据源/实例/连接/数据库等）」与「列举词（列出/查看/有哪些/所有/全部等）」。
-    命中后直接读取 InstanceManager，返回真实清单，而不是交给 LLM 凭训练知识瞎编（答非所问）。
-    若消息中还带有明确的数据库类型词（达梦/MySQL/HGDB…），只返回该类型的数据源
-    （如「列一下达梦数据源」→ 仅 DM 实例），不满足时提示现有类型分布。
-
-    未命中返回 None，caller 继续走 inspect/qa 分类。
-    """
+def _try_platform_query(message, context=None, session_id='default'):
+    """Read authorized inventory and public docs before model or task dispatch."""
     msg = (message or '').strip().lower()
     if not msg:
         return None
@@ -9907,51 +9907,11 @@ def _try_platform_query(message):
     if docs is not None:
         return docs
 
-    type_label, type_filter = _detect_platform_type_filter(msg)
-
-    has_target = any(k in msg for k in ('数据源', '实例', 'database', '连接',
-                                        '数据库实例', 'datasource', 'instance', '连接配置'))
-    has_listing = any(k in msg for k in ('列出', '列一下', '列出所有', '查看', '显示',
-                                         '有哪些', '所有', '全部', '列举', '看看', 'list', 'show',
-                                         '一共有', '有几个', '数量'))
-    # 提到具体类型 + 列举词也算查询意图（如「列一下达梦」「有哪些 mysql」）
-    if type_filter:
-        has_target = True
-    if not (has_target and has_listing):
-        return None
-
+    from modules.web.chat_inventory import answer
     try:
-        from modules.pro import get_instance_manager
-        im = get_instance_manager()
-        instances = im.get_all_instances(mask_password=True)
-    except Exception as e:
-        return '⚠️ 获取数据源列表失败：%s' % e
-
-    if type_filter:
-        instances = [i for i in instances if (i.get('db_type') or '').lower() in type_filter]
-        if not instances:
-            # 按类型统计现有分布，帮用户确认平台里到底有什么
-            dist = {}
-            for i in im.get_all_instances(mask_password=True):
-                dist[i.get('db_type', '-')] = dist.get(i.get('db_type', '-'), 0) + 1
-            dist_txt = '、'.join('%s(%d)' % (k, v) for k, v in sorted(dist.items()))
-            return ('平台当前没有 **%s** 类型的数据源。\n\n当前已配置的数据源类型：%s。'
-                    '如需添加，请到「数据源管理」新增。' % (type_label, dist_txt or '无'))
-
-    if not instances:
-        return '当前平台没有任何已配置的数据源。请先在「数据源管理」中添加数据库实例。'
-
-    head = ('平台当前共有 **%d** 个 **%s** 数据源：' % (len(instances), type_label)
-            if type_filter else '平台当前共有 **%d** 个已配置的数据源：' % len(instances))
-    lines = [head, '',
-             '| # | 名称 | 类型 | 地址 |', '| --- | --- | --- | --- |']
-    for i, inst in enumerate(instances, 1):
-        name = inst.get('name', '-')
-        db_type = inst.get('db_type', '-')
-        host = inst.get('host', '-')
-        port = inst.get('port', '-')
-        lines.append('| %d | %s | %s | %s:%s |' % (i, name, db_type, host, port))
-    return '\n'.join(lines)
+        return answer(msg, context or {}, session_id, *_detect_platform_type_filter(msg))
+    except Exception:
+        return '读取可见数据源或监控快照失败，请稍后重试。'
 
 
 # ───────────────────────────────────────────────────────────
@@ -10645,9 +10605,14 @@ def api_chat_stream():
 
             return Response(_gen_blocked(), mimetype='text/event-stream')
 
+        if message.strip() in ('/clear', '/清空', '/new'):
+            _clear_chat_session(session_id)
+            return Response(_chat_event('qa', message='对话已清空，开始新的对话。') +
+                            _chat_event('done'), mimetype='text/event-stream')
+
         # ═══ 平台数据查询意图（优先于问答/巡检分类）═══
         # 例如「列一下所有数据源」应直接查平台返回清单，而非交给 LLM 泛答。
-        platform_reply = _try_platform_query(message)
+        platform_reply = _try_platform_query(message, chat_context, session_id)
         if platform_reply is not None:
             def _gen_pq():
                 yield f"data: {json.dumps({'type': 'qa', 'message': platform_reply}, ensure_ascii=False)}\n\n"
@@ -11016,7 +10981,7 @@ def api_chat():
 
         # 0.5 平台数据查询意图（优先于问答/巡检分类）
         # 例如「列一下所有数据源」应直接查平台返回清单，而非交给 LLM 泛答。
-        platform_reply = _try_platform_query(message)
+        platform_reply = _try_platform_query(message, chat_context, session_id)
         if platform_reply is not None:
             return jsonify({
                 'ok': True,
