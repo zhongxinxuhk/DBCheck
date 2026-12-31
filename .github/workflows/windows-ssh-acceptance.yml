@@ -69,9 +69,15 @@ jobs:
               data = collector._collect_host_via_ssh(ssh, max_retries=1)
               assert data.get('host_collector_source') == 'powershell', data.get('host_error', '')[:200]
               print('Windows counters', {k: data.get(k) for k in (
-                  'host_services_unreadable', 'host_os', 'host_services_count', 'host_services_running', 'host_cpu_count', 'host_wmi_available')})
+                  'host_services_unreadable', 'host_os', 'host_services_count', 'host_services_running', 'host_cpu_count', 'host_wmi_available',
+                  'host_cpu', 'host_mem', 'host_disk_max_pct', 'host_disk_read_mb_s', 'host_disk_write_mb_s', 'host_swap_pct')})
               assert data['host_os'] == 'windows' and data['host_services_running'] > 0
               assert data['host_mem_total'] > 0 and data['host_cpu_count'] > 0
+              assert 0 <= data['host_cpu'] <= 100 and 0 <= data['host_mem'] <= 100
+              assert 0 <= data['host_disk_max_pct'] <= 100
+              assert all(0 <= v['free_bytes'] <= v['total_bytes'] for v in data['host_volumes'])
+              if data['host_wmi_available'] is False:
+                  assert 'host_disk_read_bytes' not in data and 'host_swap_total' not in data
               print('Windows OpenSSH metrics verified', sample + 1)
           '@ | python -
             if ($LASTEXITCODE) { throw 'Collector test failed' }

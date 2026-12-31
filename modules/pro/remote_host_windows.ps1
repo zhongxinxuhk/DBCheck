@@ -135,7 +135,7 @@ if ($null -eq $cpuPct) {
 
 $memTotalB = 0.0; $memAvailB = 0.0; $memUsedB = 0.0; $memPct = 0.0
 try {
-    if ($osObj) {
+    if ($osObj.TotalVisibleMemorySize -gt 0 -and $null -ne $osObj.FreePhysicalMemory) {
         $memTotalB = [double]$osObj.TotalVisibleMemorySize * 1024
         $memAvailB = [double]$osObj.FreePhysicalMemory * 1024
     } else {
@@ -148,11 +148,6 @@ try {
     if ($memUsedB -lt 0) { $memUsedB = 0 }
     if ($memTotalB -gt 0) { $memPct = $memUsedB / $memTotalB * 100.0 }
 } catch {}
-
-if ($memTotalB -le 0) {
-    [Console]::Error.WriteLine('Windows host metrics unavailable: cannot read Win32_OperatingSystem memory data.')
-    exit 2
-}
 
 $swapTotalB = 0.0; $swapUsedB = 0.0; $swapPct = 0.0
 try {
@@ -184,13 +179,160 @@ try {
     }
 } catch {}
 
-# -- Two-sample CPU window (shared by machine + per-service deltas) ---------
-$t0 = Get-Date
-$cpu0 = Get-CpuTimeMap
-Start-Sleep -Milliseconds $sampleMs
-$cpu1 = Get-CpuTimeMap
+# Fixed local volumes only. Never enumerate files or wait on network shares.
+$volumes = @()
+try {
+    foreach ($drive in [IO.DriveInfo]::GetDrives()) {
+        try {
+            if ($drive.DriveType -ne 'Fixed' -or -not $drive.IsReady) { continue }
+            $size = $drive.TotalSize
+            $free = $drive.TotalFreeSpace
+            if ($size -gt 0 -and $free -ge 0 -and $free -le $size) {
+                $volumes += [ordered]@{
+                    drive = $drive.Name.Substring(0,2)
+                    total_bytes = $size
+                    free_bytes = $free
+                    used_pct = [math]::Round(100.0 * ($size - $free) / $size, 1)
+                }
+            }
+        } catch {}
+    }
+} catch {}
+
+# Read local Windows counters without WMI. Restricted PowerShell policies
+# may disallow Add-Type; keep independent .NET / CIM readings in that case.
+$native = $false
+$needIo = $null -eq $pd.DiskReadBytesPerSec -or $null -eq $pd.DiskWriteBytesPerSec
+if ($null -eq $cpuPct -or $memTotalB -le 0 -or $needIo -or $null -eq $pageFiles) {
+    try {
+        if (-not ('DBPulseHostCounters' -as [type])) {
+            Add-Type -ErrorAction Stop -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+
+public sealed class DBPulseHostCounters : IDisposable {
+    [DllImport("kernel32.dll")]
+    static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    [DllImport("kernel32.dll")]
+    static extern ushort GetActiveProcessorGroupCount();
+    [StructLayout(LayoutKind.Sequential)]
+    struct Memory {
+        public uint length, load;
+        public ulong total, free, page, freePage, address, freeAddress, extended;
+    }
+    [DllImport("kernel32.dll")]
+    static extern bool GlobalMemoryStatusEx(ref Memory m);
+    public static ulong[] PhysicalMemory() {
+        Memory m = new Memory();
+        m.length = (uint)Marshal.SizeOf(typeof(Memory));
+        if (!GlobalMemoryStatusEx(ref m) || m.total == 0 || m.free > m.total) return null;
+        return new ulong[]{m.total, m.free};
+    }
+    public static long[] CpuTimes() {
+        long idle, kernel, user;
+        // GetSystemTimes covers only one group on large systems.
+        if (GetActiveProcessorGroupCount() != 1 || !GetSystemTimes(out idle, out kernel, out user)) return null;
+        return new long[]{idle, kernel + user};
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct Value { public uint status; public double number; }
+    [DllImport("pdh.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern uint PdhOpenQueryW(string source, UIntPtr user, out IntPtr query);
+    [DllImport("pdh.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
+    static extern uint PdhAddEnglishCounterW(IntPtr query, string path, UIntPtr user, out IntPtr counter);
+    [DllImport("pdh.dll")] static extern uint PdhCollectQueryData(IntPtr query);
+    [DllImport("pdh.dll")] static extern uint PdhGetFormattedCounterValue(IntPtr counter, uint format, IntPtr type, out Value value);
+    [DllImport("pdh.dll")] static extern uint PdhCloseQuery(IntPtr query);
+    IntPtr query;
+    public void Open() {
+        IntPtr q;
+        if (PdhOpenQueryW(null, UIntPtr.Zero, out q) == 0) query = q;
+    }
+    public IntPtr Add(string path) {
+        IntPtr h;
+        if (query != IntPtr.Zero && PdhAddEnglishCounterW(query, path, UIntPtr.Zero, out h) == 0) return h;
+        return IntPtr.Zero;
+    }
+    public bool Collect() { return query != IntPtr.Zero && PdhCollectQueryData(query) == 0; }
+    public double? Read(IntPtr h) {
+        Value v;
+        // PDH_FMT_DOUBLE, valid or new data only.
+        if (h == IntPtr.Zero || PdhGetFormattedCounterValue(h, 0x200, IntPtr.Zero, out v) != 0 ||
+            v.status > 1 || Double.IsInfinity(v.number) || Double.IsNaN(v.number) || v.number < 0) return null;
+        return v.number;
+    }
+    public void Dispose() {
+        if (query != IntPtr.Zero) { PdhCloseQuery(query); query = IntPtr.Zero; }
+    }
+}
+'@
+        }
+        $native = $true
+    } catch {}
+}
+if ($native -and $memTotalB -le 0) {
+    try {
+        $physical = [DBPulseHostCounters]::PhysicalMemory()
+        if ($physical) {
+            $memTotalB = $physical[0]
+            $memAvailB = $physical[1]
+            $memUsedB = $memTotalB - $memAvailB
+            $memPct = 100.0 * $memUsedB / $memTotalB
+        }
+    } catch {}
+}
+
+# Share the service sampling interval; no second sleep or remote connection.
+$times0 = $null
+$perf = $null
+$rates = @{}
+$handles = @{}
+$started = $false
+try {
+    if ($native -and $null -eq $cpuPct) {
+        try { $times0 = [DBPulseHostCounters]::CpuTimes() } catch {}
+    }
+    if ($native -and ($needIo -or $null -eq $pageFiles -or ($null -eq $cpuPct -and !$times0))) {
+        try {
+            $perf = New-Object DBPulseHostCounters
+            $perf.Open()
+            if ($needIo) {
+                $handles.host_disk_read_mb_s = $perf.Add('\PhysicalDisk(_Total)\Disk Read Bytes/sec')
+                $handles.host_disk_write_mb_s = $perf.Add('\PhysicalDisk(_Total)\Disk Write Bytes/sec')
+            }
+            if ($null -eq $pageFiles) { $handles.host_swap_pct = $perf.Add('\Paging File(_Total)\% Usage') }
+            if ($null -eq $cpuPct -and !$times0) { $handles.host_cpu = $perf.Add('\Processor Information(_Total)\% Processor Time') }
+            $started = $perf.Collect()
+        } catch {}
+    }
+    $t0 = Get-Date
+    $cpu0 = Get-CpuTimeMap
+    Start-Sleep -Milliseconds $sampleMs
+    $cpu1 = Get-CpuTimeMap
+    $t1 = Get-Date
+    if ($times0) {
+        try {
+            $times1 = [DBPulseHostCounters]::CpuTimes()
+            if ($times1) {
+                $total = $times1[1] - $times0[1]
+                $idle = $times1[0] - $times0[0]
+                if ($total -gt 0 -and $idle -ge 0 -and $idle -le $total) {
+                    $cpuPct = 100.0 * ($total - $idle) / $total
+                }
+            }
+        } catch {}
+    }
+    if ($started -and $perf.Collect()) {
+        foreach ($key in $handles.Keys) {
+            $reading = $perf.Read($handles[$key])
+            if ($null -eq $reading) { continue }
+            if ($key -like 'host_disk_*') { $rates[$key] = [math]::Round($reading / 1048576, 3) }
+            elseif ($reading -le 100) { $rates[$key] = [math]::Round($reading, 1) }
+        }
+    }
+} catch {} finally { if ($perf) { $perf.Dispose() } }
 $procInfo = Get-ProcInfoMap
-$t1 = Get-Date
 $dtSec = ($t1 - $t0).TotalSeconds
 if ($dtSec -le 0) { $dtSec = 1.0 }
 
@@ -342,7 +484,7 @@ if ($null -eq $pageFiles) {
         if ($key -like 'host_swap*') { $out.Remove($key) }
     }
 }
-if ($null -eq $pd.DiskReadBytesPerSec -or $null -eq $pd.DiskWriteBytesPerSec) {
+if ($needIo) {
     foreach ($key in @($out.Keys)) {
         if ($key -like 'host_disk_*') { $out.Remove($key) }
     }
@@ -352,11 +494,19 @@ if ($unreadable -and -not $services.Count) {
         if ($key -like 'host_services_*' -and $key -ne 'host_services_unreadable') { $out.Remove($key) }
     }
 }
-if (-not $osObj) {
-    # Unknown counters must not be reported as measured zeroes.
+if ($memTotalB -le 0) {
     foreach ($key in @($out.Keys)) {
-        if ($key -match '^host_(disk_|swap|cpu$)') { $out.Remove($key) }
+        if ($key -like 'host_mem*') { $out.Remove($key) }
     }
-    $out.host_wmi_available = $false
+}
+$out.host_wmi_available = [bool]$osObj
+foreach ($key in $rates.Keys) { $out[$key] = $rates[$key] }
+if ($volumes.Count) {
+    $out.host_volumes = $volumes
+    $out.host_disk_max_pct = ($volumes | ForEach-Object { $_.used_pct } | Measure-Object -Maximum).Maximum
+}
+if ($null -eq $out.host_cpu -and $null -eq $out.host_mem -and !$volumes.Count -and !$rates.Count -and !$pd) {
+    [Console]::Error.WriteLine('Windows host metrics unavailable: Win32_OperatingSystem and native counters unavailable.')
+    exit 2
 }
 Write-Output ($out | ConvertTo-Json -Compress -Depth 8)
