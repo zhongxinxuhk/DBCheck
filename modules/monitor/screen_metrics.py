@@ -1480,6 +1480,8 @@ def _screen_host_error(reason):
         ('Windows 宿主采集脚本缺失', 'Windows 宿主采集脚本缺失或不可读'),
         ('宿主脚本输出格式', '宿主脚本输出格式异常'),
         ('宿主脚本无数据', '请检查远端命令权限及 /proc'),
+        ('Windows 内存不可读', 'Windows 内存不可读，请检查 CIM/WMI 权限'),
+        ('Windows 未找到 PowerShell', 'Windows 未找到 PowerShell，请检查 PATH'),
         ('PowerShell', '请检查 PowerShell 执行权限'),
     ):
         if reason.startswith(prefix):

@@ -31,6 +31,7 @@ pro/metrics_collector.py — 实时监控采集器（v2.10）
 import os
 import re
 import json
+import base64
 import sys
 import time
 import socket
@@ -1424,7 +1425,8 @@ class MetricsCollector:
     def _run_host_script(client, command, script, timeout=12):
         # OpenSSH for Windows can spend ~20s provisioning the first login profile.
         # Bound channel setup separately from the script and output deadlines.
-        opening = max(30, timeout) if command.startswith('powershell.exe ') else timeout
+        powershell = command.startswith(('powershell.exe ', 'pwsh.exe '))
+        opening = max(30, timeout) if powershell else timeout
         stdin, stdout, _ = client.exec_command(command, timeout=opening)
         channel = stdout.channel
         try:
@@ -1455,15 +1457,24 @@ class MetricsCollector:
             except UnicodeDecodeError:
                 error = err.decode('gb18030', errors='replace').strip()
             error = ' '.join(error.split())[:200]
-            if channel.recv_exit_status() != 0 or not out:
+            status = channel.recv_exit_status()
+            if powershell and status in (127, 9009):
+                return _host_unavailable('PowerShell 命令不存在')
+            if status != 0 or not out:
                 return _host_unavailable(error[:200] or '远端宿主脚本未产出数据')
             try:
-                if command.startswith('powershell.exe '):
+                if powershell:
                     # Ignore login banners only when the launcher marked a unique payload.
                     marker = b'DBPULSE_JSON:'
                     frames = [line.partition(marker)[2] for line in out.splitlines() if marker in line]
                     if len(frames) == 1:
                         out = frames[0]
+                        # Legacy launchers wrote JSON directly. New frames keep
+                        # localized service names independent of console encoding.
+                        if out.startswith(b'B64:'):
+                            out = base64.b64decode(out[4:].strip(), validate=True)
+                    elif frames:
+                        return _host_unavailable('PowerShell 返回多个 JSON 数据帧')
                 else:
                     # Linux 登录脚本可能在指标前后打印非 UTF-8 公告。
                     # 采集器只输出单行对象，拒绝含多个候选或截断的结果。
@@ -1538,7 +1549,10 @@ class MetricsCollector:
                 )
                 # 按 ebpf_flag 选择要经 stdin 喂给远端的脚本（bootstrap 已按同标志选解释器）。
                 script_to_run = py_src if (ebpf_flag == '1') else sh_src
-                is_windows = 'openssh_for_windows' in str(getattr(tp, 'remote_version', '')).lower()
+                banner = str(getattr(tp, 'remote_version', ''))
+                is_windows = bool(re.search(
+                    r'(?<![a-z0-9])(?:openssh[-_ ]+(?:for[-_ ]+)?(?:windows|win32|win64)|'
+                    r'(?:windows|win32|win64)[-_ ]+openssh)(?![a-z])', banner, re.I))
                 if not is_windows:
                     if not script_to_run:
                         return _host_unavailable('宿主采集脚本缺失或不可读')
@@ -1557,7 +1571,6 @@ class MetricsCollector:
                             host.setdefault('host_swap_pct', host['host_swap'])
                         return host
 
-                import base64
                 from pathlib import Path
                 try:
                     windows_script = Path(__file__).with_name('remote_host_windows.ps1').read_text(encoding='ascii')
@@ -1578,14 +1591,37 @@ class MetricsCollector:
                     '$source=[Text.Encoding]::ASCII.GetString($buf); '
                     '$result = & ([scriptblock]::Create($source)); '
                     'if ($result -isnot [string]) { exit 3 }; '
-                    '[Console]::WriteLine("DBPULSE_JSON:" + $result)'
+                    '$payload=[Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($result)); '
+                    '[Console]::WriteLine("DBPULSE_JSON:B64:" + $payload)'
                 )
                 encoded = base64.b64encode(launcher.encode('utf-16-le')).decode('ascii')
-                command = 'powershell.exe -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + encoded
-                windows = self._run_host_script(client, command, windows_script, timeout=15)
-                if windows.get('host_collector_source') == 'powershell':
-                    return windows
+                args = ' -NoLogo -NoProfile -NonInteractive -EncodedCommand ' + encoded
+                # Reuse the authenticated session. Only try PowerShell 7 if the
+                # legacy executable is missing or its channel closed on launch.
+                for exe in ('powershell.exe', 'pwsh.exe'):
+                    try:
+                        windows = self._run_host_script(client, exe + args, windows_script, timeout=15)
+                    except (OSError, EOFError) as exc:
+                        if isinstance(exc, TimeoutError) or not tp or not tp.is_active():
+                            raise
+                        if is_windows and exe == 'powershell.exe':
+                            continue
+                        windows = _host_unavailable('PowerShell 命令通道提前关闭')
+                    if windows.get('host_collector_source') == 'powershell':
+                        return windows
+                    message = str(windows.get('host_error') or '')
+                    missing = ('PowerShell 命令不存在' in message or
+                               (exe in message.lower() and any(x in message.lower() for x in (
+                                   'not recognized', 'not found', 'commandnotfound', '不是内部', '无法将', '无法识别'))))
+                    if not missing:
+                        break
+                if message in ('远端宿主采集超时', '远端宿主采集输出超限'):
+                    return _host_unavailable(message)
+                if 'Win32_OperatingSystem' in message:
+                    return _host_unavailable('Windows 内存不可读，请检查 CIM/WMI 权限')
                 if is_windows:
+                    if missing:
+                        return _host_unavailable('Windows 未找到 PowerShell，请检查 PATH')
                     return _host_unavailable('PowerShell 采集失败，请检查执行权限')
                 reason = host.get('host_error') or ''
                 if 'JSON' in reason:
