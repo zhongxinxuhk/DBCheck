@@ -28639,6 +28639,106 @@ async function deleteBackupHistory(recordId) {
   <div class="chat-status-bar" id="chat-status-bar" style="display:none;padding:4px 16px;font-size:11px;color:var(--text-secondary);border-top:1px solid var(--border);background:var(--surface2)" data-page-node-id="H2NGn2jo5H6gQSqj5CAPgf">
     <span id="chat-status-text" data-page-node-id="xRqHtqQIFUwT1CK4bIqM61"></span>
   </div>
+  <details style="padding:6px 12px;background:var(--surface2);max-height:55%;overflow:auto;flex-shrink:0" id="ops-tools">
+    <summary style="cursor:pointer;color:var(--accent);font-size:13px">只读运维分析</summary>
+    <div style="display:grid;gap:6px;padding-top:8px">
+      <select class="form-input" id="ops-mode" aria-label="分析类型">
+        <option value="slow">慢 SQL 分析</option><option value="locks">锁等待分析</option>
+        <option value="capacity">容量预测</option><option value="fault">故障排查</option>
+        <option value="params">参数检查</option><option value="compare">巡检报告对比</option>
+        <option value="backup">备份健康检查</option>
+        <optgroup label="运维助手"><option value="day">运维日报</option><option value="week">运维周报</option>
+          <option value="incident">故障分析报告</option></optgroup>
+        <option value="change">变更风险评估</option>
+      </select>
+      <select class="form-input" id="ops-source" aria-label="分析数据源"></select>
+      <div id="ops-guide" style="font-size:12px;color:var(--text-secondary);white-space:pre-wrap"></div>
+      <textarea class="form-input" id="ops-material" aria-label="分析材料" maxlength="16000" rows="3"></textarea>
+      <button type="button" class="btn btn-primary" id="ops-run">生成分析</button>
+      <div id="ops-feedback" role="status" style="font-size:12px"></div>
+    </div>
+  </details>
+  <script>
+  (() => {
+    const el = name => document.getElementById('ops-' + name);
+    const mode = el('mode'), source = el('source'), input = el('material'), feedback = el('feedback');
+    const guides = {
+      slow:'输入 SQL，可另起一行写 ---计划--- 后粘贴已有执行计划。未选库按 MySQL 分析。',
+      change:'只做静态评估。粘贴待审核 SQL，未选库按 MySQL 分析。',
+      locks:'每行一对等待者和阻塞者，例如 12->34，下一行 34->56。',
+      capacity:'读取近 7 天表空间。也可每行补充磁盘样本，例如\n磁盘A 2026-12-01 70 100\n磁盘A 2026-12-08 85 100',
+      params:'联网读取 MySQL 8.0 官方范围，参数值留在本地。例如 max_connections=300',
+      compare:'对比最近两次巡检的风险明细。', backup:'核查最近 50 条备份记录，不执行恢复。',
+      day:'汇总近 24 小时监控与巡检。', week:'汇总近 7 天监控与巡检。',
+      fault:'关联近 24 小时监控与巡检，可粘贴脱敏日志。',
+      incident:'生成近 24 小时故障报告，可补充脱敏日志。'
+    };
+    function update() {
+      el('guide').textContent = guides[mode.value];
+      source.hidden = ['locks','params'].includes(mode.value);
+      input.hidden = ['compare','backup','day','week'].includes(mode.value);
+      input.value = '';
+      feedback.textContent = '本地规则分析，不执行 SQL，不发送给模型。';
+    }
+    mode.addEventListener('change', update);
+    update();
+    el('tools').addEventListener('toggle', async () => {
+      if (!el('tools').open) return;
+      const previous = source.value;
+      source.replaceChildren(new Option('选择数据源',''));
+      try {
+        const data = await (await fetch('/api/pro/datasources')).json();
+        if (!data.ok) throw new Error();
+        for (const item of data.datasources) source.add(new Option(item.name + ' · ' + item.db_type, item.id));
+        source.value = previous;
+        if (!source.value) source.selectedIndex = 0;
+      } catch {
+        feedback.textContent = '数据源读取失败，收起后重新打开可重试。';
+      }
+    });
+    el('run').onclick = async () => {
+      const request = {mode:mode.value, instance_id:source.hidden ? '' : source.value, text:input.hidden ? '' : input.value};
+      const title = mode.selectedOptions[0].text + (request.instance_id ? ' · ' + source.selectedOptions[0].text : '');
+      const controls = [mode, source, input, el('run')];
+      controls.forEach(c => c.disabled = true);
+      feedback.textContent = '正在分析…';
+      try {
+        const response = await fetch('/api/chat/ops', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(request)});
+        const data = await response.json();
+        if (!response.ok || !data.ok) {
+          feedback.textContent = data.message || data.error || '分析失败，请重试。';
+          return;
+        }
+        el('tools').open = false;
+        const result = addChatMessage(title + '\n' + data.message, 'ai', false);
+        result.style.whiteSpace = 'pre-wrap';
+        result.style.overflowWrap = 'anywhere';
+        const explain = document.createElement('button');
+        explain.type = 'button';
+        explain.className = 'btn btn-secondary';
+        explain.textContent = '请 AI 解读（先预览）';
+        explain.onclick = () => {
+          const draft = document.getElementById('chat-textarea');
+          if (draft.value.trim() || draft.disabled) {
+            addChatMessage('请先处理当前输入或等待回答完成。', 'system', false);
+            return;
+          }
+          draft.value = '/解读 请仅根据以下分析摘要说明风险、证据不足之处和只读核查步骤，不执行任何操作。\n'
+            + data.message;
+          draft.focus();
+        };
+        result.append(document.createElement('br'), explain);
+        const chat = document.getElementById('chat-messages');
+        chat.scrollTop = chat.scrollHeight;
+        feedback.textContent = '分析已完成。';
+      } catch {
+        feedback.textContent = '请求中断，材料已保留，请重试。';
+      } finally {
+        controls.forEach(c => c.disabled = false);
+      }
+    };
+  })();
+  </script>
   <div class="chat-input-area" style="flex-direction:column;padding:8px 12px;gap:8px" data-page-node-id="hfIGVNC5cyF7Jop3gimEJV">
     <textarea id="chat-textarea" class="chat-textarea" rows="2"
               placeholder="输入问题或巡检需求，如：检查MySQL连接数..."
