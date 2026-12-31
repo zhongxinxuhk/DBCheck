@@ -8954,6 +8954,7 @@ function wfCloseRunDrawer() {
               <div class="health-chart-title" id="host-res-title" data-i18n="monitor.host_title" data-page-node-id="7UQvaDMWfoBNGHnoa6ihD9">🖥️ 宿主资源</div>
               <span class="host-source-badge" id="host-source-badge" style="font-size:11px;padding:2px 9px;border-radius:10px;border:1px solid #94A3B8;color:#94A3B8;background:rgba(139,148,158,.12);" data-page-node-id="0OPIan4v7gmrOUAB3fUQSF">—</span>
             </div>
+            <div id="host-volume-info" style="font-size:12px;line-height:1.7" hidden></div>
             <div class="host-resource-body" style="display:flex;gap:16px;flex-wrap:wrap;margin-top:8px;" data-page-node-id="sC3rSXvdfABYQIvnrNgKAs">
               <div class="health-chart-card host-chart-card" style="flex:1;min-width:320px;" data-page-node-id="c2wX6rSxmujvW7Yqjdgm58">
                 <div class="health-chart-box" id="echart-host-res" style="height:210px;" data-page-node-id="6ERYzfbU7FU9GeqWfTC9KQ"></div>
@@ -25413,10 +25414,30 @@ function renderHostPanel() {
       : (txt || '');
   }
 
+  const volumeInfo = document.getElementById('host-volume-info');
+  if (volumeInfo) {
+    const parts = [];
+    if (src === 'powershell') {
+      if (latest.host_wmi_available === false) parts.push('WMI 不可用，使用 Windows 内置接口');
+      for (const v of Array.isArray(latest.host_volumes) ? latest.host_volumes : []) {
+        if (v && /^[A-Za-z]:$/.test(v.drive) && Number.isFinite(v.used_pct) &&
+            Number.isFinite(v.free_bytes) && Number.isFinite(v.total_bytes)) {
+          parts.push(v.drive + ' 已用 ' + v.used_pct + '%（可用 ' + (v.free_bytes / 1073741824).toFixed(1)
+            + ' / 共 ' + (v.total_bytes / 1073741824).toFixed(1) + ' GiB）');
+        }
+      }
+      if (Number.isFinite(latest.host_disk_read_mb_s)) parts.push('读 ' + latest.host_disk_read_mb_s + ' MiB/s');
+      if (Number.isFinite(latest.host_disk_write_mb_s)) parts.push('写 ' + latest.host_disk_write_mb_s + ' MiB/s');
+    }
+    volumeInfo.textContent = parts.join(' · ');
+    volumeInfo.hidden = !parts.length;
+  }
+
   // ── 基础资源图：CPU% / 内存% / Swap% / Load1 ──
   const baseDef = [
     { key: 'host_cpu', name: 'CPU %', color: '#0A2A6E' },
     { key: 'host_mem', name: '内存 %', color: '#00C8A0' },
+    { key: 'host_disk_max_pct', name: '固定盘最高使用率 %', color: '#A855F7' },
     { key: 'host_swap_pct', name: 'Swap %', color: '#EF4444' },
     { key: 'host_load1', name: 'Load1', color: '#f59e0b' }
   ];

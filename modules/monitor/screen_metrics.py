@@ -1437,6 +1437,7 @@ def _topn(items, key, n=10):
 # 也保证与首页监控卡片、AI 巡检的宿主口径完全一致。
 _HOST_KEYS = ('host_cpu', 'host_cpu_iowait', 'host_mem', 'host_swap_pct',
               'host_load1', 'host_load5', 'host_load15',
+              'host_disk_max_pct', 'host_wmi_available',
               'host_disk_read_mb_s', 'host_disk_write_mb_s', 'host_disk_await_ms',
               'host_collector_source', 'host_error', 'host_services_count',
               'host_services_running', 'host_services_abnormal')

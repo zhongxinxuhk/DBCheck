@@ -77,12 +77,32 @@ def _sample(client):
             metrics.append(f"{label} {value:g}%")
         else:
             missing.append(label)
+    if source == "powershell":
+        disk = sample.get("host_disk_max_pct")
+        if type(disk) in (int, float) and 0 <= disk <= 100:
+            metrics.append(f"固定盘最高使用率 {disk:g}%")
+        else:
+            missing.append("固定盘容量")
+        for key, label in (("host_disk_read_mb_s", "读"), ("host_disk_write_mb_s", "写")):
+            speed = sample.get(key)
+            if type(speed) in (int, float) and 0 <= speed < 1e12:
+                metrics.append(f"{label} {speed:g} MiB/s")
     if not metrics:
         return False, platform + " 未返回有效指标，请检查系统读取权限。"
     detail = platform + "  ·  " + "  ·  ".join(metrics)
+    if source == "powershell":
+        if sample.get("host_wmi_available") is False:
+            detail += "。WMI 不可用，已使用 Windows 内置接口"
+        if ("host_disk_read_bytes" not in sample and "host_disk_read_mb_s" not in sample
+                and "host_disk_write_mb_s" not in sample):
+            detail += "。磁盘读写速率不可用，请检查性能计数器读取权限"
+        if "交换空间" in missing:
+            missing.remove("交换空间")
+            detail += "。分页文件使用率不可用"
+        if missing:
+            return False, detail + "。未读取到" + "、".join(missing) + "，请检查系统读取权限及 PowerShell、CIM/WMI 策略。"
     if missing:
-        hint = "CIM/WMI" if source == "powershell" else "/proc"
-        return False, detail + "。未读取到" + "、".join(missing) + "，请检查 " + hint + " 读取权限。"
+        return False, detail + "。未读取到" + "、".join(missing) + "，请检查 /proc 读取权限。"
     return True, detail
 
 

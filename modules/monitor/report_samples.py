@@ -25,6 +25,7 @@ METRICS = {
     '宿主 CPU（%）': ('host_cpu',),
     '宿主内存（%）': ('host_mem',),
     '宿主交换空间（%）': ('host_swap_pct',),
+    '宿主固定盘最高使用率（%）': ('host_disk_max_pct',),
     '宿主磁盘读（MiB/s）': ('host_disk_read_mb_s',),
     '宿主磁盘写（MiB/s）': ('host_disk_write_mb_s',),
 }
@@ -32,7 +33,7 @@ LATENCY_SOURCE = {
     'tcp_probe': 'TCP 探测', 'tunnel_connect': 'SSH 隧道连接',
     'db_connect': '数据库连接', 'oceanbase_rpc': 'OceanBase RPC',
 }
-HOST_SOURCES = {'local', 'ebpf', 'psutil', 'shell', 'unavailable'}
+HOST_SOURCES = {'local', 'ebpf', 'psutil', 'shell', 'powershell', 'unavailable'}
 ARCHIVE_INTERVAL_MINUTES = 15
 ARCHIVE_DAYS = 93
 _BUCKET_SECONDS = ARCHIVE_INTERVAL_MINUTES * 60
