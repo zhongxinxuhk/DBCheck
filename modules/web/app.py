@@ -9151,6 +9151,8 @@ def _classify_chat_intent(user_message: str) -> str:
     策略：关键词匹配，未命中走问答
     """
     msg = user_message.strip().lower()
+    if msg.startswith('/解读 '):
+        return 'qa'
 
     # 智能诊断关键词（优先于普通巡检，避免与普通巡检混淆）
     diagnose_keywords = [
@@ -9217,6 +9219,12 @@ def _answer_chat_qa(session_id: str, user_message: str, db_type: str = None, con
     backend = _chat_backend(cfg)
     rag_cfg = cfg.get('rag', {})
     rag_enabled = rag_cfg.get('enabled', True) if isinstance(rag_cfg, dict) else True
+
+    summary_only = user_message.strip().startswith('/解读 ')
+    conversation = '' if summary_only else _format_conversation_history(session_id)
+    if summary_only:
+        context = None
+        rag_enabled = False
 
     # 检查 AI 后端是否可用
     ai_available = backend in ('ollama', 'openai')
@@ -9892,6 +9900,8 @@ def _try_platform_query(message):
     if not msg:
         return None
 
+    if msg.startswith('/解读 '):
+        return None
     from modules.web.chat_docs import lookup
     docs = lookup(message)
     if docs is not None:
@@ -10589,6 +10599,11 @@ def _stream_inspection_response(data, message, session_id, chat_context):
     yield f"data: {json.dumps({'type': 'inspect_start', 'task_id': task_id, 'message': f'🔍 已启动 **{matched_name or db_name or db_type}** 的巡检任务...', 'db_name': matched_name or ds.get('name', ''), 'host': ds.get('host', ''), 'port': ds.get('port', ''), 'db_type': db_type}, ensure_ascii=False)}\n\n"
 
 
+from modules.web.ops_assistant import register as register_ops_assistant
+
+register_ops_assistant(app)
+
+
 def _chat_event(event_type, **fields):
     return 'data: ' + json.dumps(dict(type=event_type, **fields), ensure_ascii=False) + '\n\n'
 
@@ -10674,6 +10689,11 @@ def api_chat_stream():
         rag_cfg = cfg.get('rag', {})
         rag_enabled = rag_cfg.get('enabled', True) if isinstance(rag_cfg, dict) else True
 
+        summary_only = message.strip().startswith('/解读 ')
+        if summary_only:
+            chat_context = {}
+            rag_enabled = False
+
         # 检查 AI 后端是否可用
         ai_available = backend in ('ollama', 'openai')
         if backend == 'openai' and not cfg.get('online_enabled', False):
@@ -10743,7 +10763,7 @@ def api_chat_stream():
         system_prompt += _ai_security_clause()
         
         # 构建完整 prompt
-        conversation = _format_conversation_history(session_id)
+        conversation = '' if summary_only else _format_conversation_history(session_id)
         if conversation:
             prompt = f"## 历史对话\n{conversation}\n\n## 当前问题\n{message}"
         else:
